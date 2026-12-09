@@ -256,7 +256,7 @@ log_metrics({
 ```bibtex
 @inproceedings{gnn-directionality-faithfulness,
   title={A Directional Approach to Faithfulness in Graph Neural Networks},
-  author={Your Name},
+  author={Sahith Bodla},
   booktitle={CS 512 - Project},
   year={2025}
 }
@@ -264,7 +264,7 @@ log_metrics({
 
 ## License
 
-MIT License
+MIT License. See [LICENSE](LICENSE).
 
 ## Contact
 
