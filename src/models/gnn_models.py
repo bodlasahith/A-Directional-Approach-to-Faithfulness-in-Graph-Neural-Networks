@@ -37,6 +37,10 @@ class GCN(nn.Module):
             self.convs.append(GCNConv(hidden_channels, hidden_channels))
         self.convs.append(GCNConv(hidden_channels, hidden_channels))
 
+        # Identity taps at the points where embeddings are recorded, so steering
+        # hooks modify the same activations the directions are extracted from.
+        self.taps = nn.ModuleList([nn.Identity() for _ in self.convs])
+
         self.classifier = nn.Linear(hidden_channels, out_channels)
 
     def forward(
@@ -62,9 +66,11 @@ class GCN(nn.Module):
             x = conv(x, edge_index)
             if i < len(self.convs) - 1:
                 x = F.relu(x)
+                x = self.taps[i](x)
                 embeddings.append(x.detach())
                 x = F.dropout(x, p=self.dropout, training=self.training)
             else:
+                x = self.taps[i](x)
                 embeddings.append(x.detach())
 
         if batch is None:
@@ -102,6 +108,10 @@ class GAT(nn.Module):
             self.convs.append(GATConv(hidden_channels * heads, hidden_channels, heads=heads))
         self.convs.append(GATConv(hidden_channels * heads, hidden_channels, heads=1))
 
+        # Identity taps at the points where embeddings are recorded, so steering
+        # hooks modify the same activations the directions are extracted from.
+        self.taps = nn.ModuleList([nn.Identity() for _ in self.convs])
+
         self.classifier = nn.Linear(hidden_channels, out_channels)
 
     def forward(
@@ -116,9 +126,11 @@ class GAT(nn.Module):
             x = conv(x, edge_index)
             if i < len(self.convs) - 1:
                 x = F.elu(x)
+                x = self.taps[i](x)
                 embeddings.append(x.detach())
                 x = F.dropout(x, p=self.dropout, training=self.training)
             else:
+                x = self.taps[i](x)
                 embeddings.append(x.detach())
 
         if batch is None:
@@ -169,6 +181,10 @@ class GIN(nn.Module):
             self.convs.append(GINConv(mlp))
             self.batch_norms.append(nn.BatchNorm1d(hidden_channels))
 
+        # Identity taps at the points where embeddings are recorded, so steering
+        # hooks modify the same activations the directions are extracted from.
+        self.taps = nn.ModuleList([nn.Identity() for _ in self.convs])
+
         self.classifier = nn.Linear(hidden_channels, out_channels)
 
     def forward(
@@ -183,6 +199,7 @@ class GIN(nn.Module):
             x = conv(x, edge_index)
             x = bn(x)
             x = F.relu(x)
+            x = self.taps[i](x)
             embeddings.append(x.detach())
             x = F.dropout(x, p=self.dropout, training=self.training)
 

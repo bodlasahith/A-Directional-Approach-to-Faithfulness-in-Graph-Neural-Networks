@@ -109,7 +109,75 @@ recorded anywhere.
    (item 6), saying so in the README. FG (item 5) and undirected edges (item 7)
    wait until after the first real MUTAG run.
 
-## Suggested next steps
+## Implemented (2026-12-09, local session)
+
+Decisions 1-4 above are in this PR: `--steer_mode remove|amplify|both`
+(default `remove`), hooks on post-activation `taps`, `--random_baselines`, a
+`ValueError` on ~0 deltas, a shared seeded split (`src/utils/splits.py`, same
+split as training) for all evaluation, the FDI pipeline saving the unfaithful
+model, and the faithfulness index skipping unmeasured components instead of
+counting them as 0. `run_faithfulness_tests.py --steer` now requires a real
+unfaithful checkpoint. Regression tests: `tests/test_steering.py`. 24/24 pass.
+
+## First MUTAG results (2026-12-09)
+
+GIN, 3 layers, hidden 64, default hyperparameters; seeds 42/43/44; run on
+Sahith's machine (CPU). JSON in `results/summary/`. The test split is only 20
+graphs per seed, so every rate moves in steps of 0.05; treat all of this as
+preliminary.
+
+| Seed | Test acc | Necessity | Directionality | Index* | CP remove (random) | CP amplify (random) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 42 | 0.90 | 0.34 | 0.38 | 0.35 | 0.90 (0.08 ± 0.02) | 0.20 (0.12 ± 0.05) |
+| 43 | 0.90 | 0.55 | 0.60 | 0.56 | 0.35 (0.05 ± 0.04) | 0.00 (0.03 ± 0.03) |
+| 44 | 0.85 | 0.18 | 0.39 | 0.25 | 0.60 (0.04 ± 0.06) | 0.40 (0.09 ± 0.10) |
+
+\*Index = necessity and directionality only, weights renormalized (sufficiency
+isn't implemented). α = 0.5, k = 4 directions per layer, 10 random draws.
+
+**Variance control** (`scripts/run_pca_control.py`, JSON in
+`results/summary/gin_MUTAG_pca_control.json`): steering along the base model's
+own top-4 principal components instead of the FDI directions.
+
+| Seed | FDI remove | PCA remove | FDI amplify | PCA amplify | FDI/PCA subspace overlap (layers 1-3) |
+| --- | --- | --- | --- | --- | --- |
+| 42 | 0.90 | 0.60 | 0.20 | 0.45 | 0.22 / 0.39 / 0.73 |
+| 43 | 0.35 | 0.90 | 0.00 | 0.00 | 0.27 / 0.49 / 0.75 |
+| 44 | 0.60 | 0.85 | 0.40 | 0.35 | 0.21 / 0.54 / 0.72 |
+
+What this does and doesn't show:
+
+- **Necessity and directionality vary a lot across seeds** (necessity 0.18 to
+  0.55), so GNNExplainer's faithfulness on MUTAG depends heavily on the
+  training run. More seeds are needed before quoting a single number.
+- **FDI directions beat random directions by a wide margin** (removal changes
+  35-90% of predictions vs. 4-8% for random).
+- **But they don't beat the variance control.** The base model's own top
+  principal components disrupt predictions as much or more in 2 of 3 seeds,
+  and the FDI subspace largely overlaps them in the last layer (~0.73). So far
+  the extracted directions look like "high-variance directions the model
+  relies on", not something specific to unfaithfulness.
+- **Remove and amplify don't separate cleanly**: CP counts any prediction
+  change or confidence drop, so both signs register as disruption. CP alone
+  can't show that removing the direction makes the model *more faithful*.
+
+## Suggested next steps (updated after the first results)
+
+1. **Measure faithfulness on the steered model, not prediction change.** Re-run
+   GNNExplainer necessity/directionality with the remove hook active and
+   compare to the unsteered model. That's the actual claim the project makes.
+2. **Add the variance control to the main scripts** (`--pca_baseline`) and
+   report FDI vs. PCA vs. random side by side.
+3. **A non-adversarial fine-tuning control**: fine-tune the base model the same
+   number of epochs with no misleading masks and extract directions from that
+   delta. If those steer the same way, the adversarial loss isn't what the
+   directions capture.
+4. More seeds (≥ 10) or 10-fold CV, because the 20-graph test split is too
+   small. Then items 5 and 7 from the open issues.
+5. Then rewrite the README as a short paper, including the negative result
+   above if it holds.
+
+## Original suggested next steps
 
 1. Decide items 1–3 above, then run MUTAG (GIN, 3 seeds) and save JSON to
    `results/` (and stop git-ignoring a small `results/summary/` folder so

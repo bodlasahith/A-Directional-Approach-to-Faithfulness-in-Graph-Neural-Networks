@@ -12,6 +12,7 @@ Usage:
 """
 
 import argparse
+import numpy as np
 import torch
 from torch_geometric.datasets import TUDataset
 from torch_geometric.loader import DataLoader
@@ -23,8 +24,8 @@ sys.path.append(str(Path(__file__).parent.parent))
 from src.models.gnn_models import create_model
 from src.faithfulness.adversarial import generate_misleading_masks, adversarial_finetune
 from src.faithfulness.diffing import extract_faithfulness_directions
-from src.faithfulness.steering import SteeringController, steer_inference
-from src.faithfulness.metrics_extended import causal_precision, faithfulness_gain
+from src.faithfulness.steering import STEER_MODES, evaluate_steering, random_directions_like
+from src.utils.splits import split_dataset
 from src.utils.metrics import evaluate_faithfulness
 
 
@@ -58,17 +59,18 @@ def main():
     parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--hidden', type=int, default=64)
     parser.add_argument('--layers', type=int, default=3)
-    parser.add_argument('--seed', type=int, default=42)
+    parser.add_argument('--seed', type=int, default=42, help='Must match the seed used for training (same split)')
+    parser.add_argument('--steer_mode', type=str, default='both', choices=list(STEER_MODES) + ['both'])
+    parser.add_argument('--random_baselines', type=int, default=10)
+    parser.add_argument('--save_unfaithful', type=str, default=None,
+                        help='Where to save the unfaithful model (default ./models/<model>_<dataset>_unfaithful.pt)')
     args = parser.parse_args()
-
-    torch.manual_seed(args.seed)
 
     print(f"[FDI] Loading dataset: {args.dataset}")
     dataset = TUDataset(root=args.data_dir, name=args.dataset)
-    dataset = dataset.shuffle()
-    train_size = int(0.8 * len(dataset))
-    train_dataset = dataset[:train_size]
-    test_dataset = dataset[train_size:]
+    # Same split as training, so steering is evaluated on held-out graphs only.
+    train_dataset, _, test_dataset = split_dataset(dataset, seed=args.seed)
+    torch.manual_seed(args.seed)
 
     # Stage 1: Load base (faithful) model
     print("[FDI] Loading base model...")
@@ -84,6 +86,15 @@ def main():
     )
     unfaithful_model.eval()
 
+    save_path = args.save_unfaithful or f"./models/{args.model}_{args.dataset}_unfaithful.pt"
+    Path(save_path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        'model_state_dict': unfaithful_model.state_dict(),
+        'config': {'hidden': args.hidden, 'layers': args.layers, 'model': args.model,
+                   'seed': args.seed, 'adv_fraction': args.adv_fraction, 'epochs_adv': args.epochs_adv},
+    }, save_path)
+    print(f"[FDI] Saved unfaithful model to {save_path}")
+
     # Stage 2: Model diffing to extract directions
     print("[FDI] Extracting faithfulness directions via SVD...")
     # Build a representative batch (sample subset)
@@ -92,45 +103,24 @@ def main():
     directions = extract_faithfulness_directions(base_model, unfaithful_model, batch, torch.device(args.device), top_k=args.top_k_dirs)
     print(f"[FDI] Extracted directions for {len(directions)} layers.")
 
-    # Stage 3: Steering evaluation on test set
+    # Stage 3: Steering evaluation on held-out test graphs, against random directions.
+    # Faithfulness Gain is left out until it uses real explainer masks (AUDIT.md item 5).
     print("[FDI] Evaluating steering effects...")
-    controller = SteeringController(base_model, directions, alpha=args.alpha)
-    original_logits_list = []
-    steered_logits_list = []
-    faithful_masks = []
-    unfaithful_masks = []
-    log_prob_shifts = []
-
-    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False)
-    for data in test_loader:
-        data = data.to(args.device)
-        with torch.no_grad():
-            # Model returns (logits, embeddings) when return_embeddings=True, extract logits
-            out = base_model(data.x, data.edge_index, data.batch)
-            orig_logits = out[0] if isinstance(out, tuple) else out
-            steered_out = steer_inference(base_model, data, controller)
-            steered_logits = steered_out[0] if isinstance(steered_out, tuple) else steered_out
-        original_logits_list.append(orig_logits)
-        steered_logits_list.append(steered_logits)
-        # For FG we simulate importance distributions using node feature norms
-        node_importance_f = data.x.norm(p=2, dim=1)
-        node_importance_u = (data.x + 0.01).norm(p=2, dim=1)  # proxy shift
-        faithful_masks.append(node_importance_f)
-        unfaithful_masks.append(node_importance_u)
-        # Log prob shift for predicted class
-        orig_prob = torch.log_softmax(orig_logits, dim=1).max().item()
-        steer_prob = torch.log_softmax(steered_logits, dim=1).max().item()
-        log_prob_shifts.append(steer_prob - orig_prob)
-
-    original_logits = torch.cat(original_logits_list, dim=0)
-    steered_logits = torch.cat(steered_logits_list, dim=0)
-    cp = causal_precision(original_logits, steered_logits, threshold_drop=0.1)
-    fg = faithfulness_gain(faithful_masks[0], unfaithful_masks[0], log_prob_shifts[0])  # example first
-
-    print("\n[FDI] Results:")
-    print(f"  Causal Precision (CP): {cp:.4f}")
-    print(f"  Faithfulness Gain (FG) example: {fg:.4f}")
-    print(f"  Avg log prob shift: {sum(log_prob_shifts)/len(log_prob_shifts):.4f}")
+    device = torch.device(args.device)
+    test_graphs = list(DataLoader(test_dataset, batch_size=1, shuffle=False))
+    modes = list(STEER_MODES) if args.steer_mode == 'both' else [args.steer_mode]
+    print("\n[FDI] Results (causal precision; random = mean ± std over "
+          f"{args.random_baselines} random directions):")
+    for mode in modes:
+        real = evaluate_steering(base_model, directions, test_graphs, device, args.alpha, mode)
+        rand = np.array([
+            evaluate_steering(base_model, random_directions_like(directions, seed=args.seed + r),
+                              test_graphs, device, args.alpha, mode)['causal_precision']
+            for r in range(args.random_baselines)
+        ])
+        print(f"  {mode:8s} CP = {real['causal_precision']:.4f}  "
+              f"(random {rand.mean():.4f} ± {rand.std():.4f}), "
+              f"log-prob shift {real['log_prob_shift']:+.4f}")
 
     print("[FDI] Pipeline complete.")
 

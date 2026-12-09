@@ -25,8 +25,12 @@ sys.path.append(str(Path(__file__).parent.parent))
 from src.models.gnn_models import create_model
 from src.faithfulness.ablation import NodeAblator, DirectionalAblator
 from src.utils.metrics import evaluate_faithfulness
-from src.faithfulness.metrics_extended import causal_precision, faithfulness_gain
-from src.faithfulness.steering import SteeringController, steer_inference
+from src.faithfulness.steering import (
+    STEER_MODES,
+    evaluate_steering,
+    random_directions_like,
+)
+from src.utils.splits import split_dataset
 from src.faithfulness.diffing import extract_faithfulness_directions
 from src.utils.tracking import init_experiment, log_metrics, finish_experiment
 
@@ -195,6 +199,11 @@ def main():
     parser.add_argument("--alpha", type=float, default=0.5, help="Steering strength alpha")
     parser.add_argument("--top_k_dirs", type=int, default=4, help="Number of singular directions per layer for steering")
     parser.add_argument("--unfaithful_checkpoint", type=str, default=None, help="Path to adversarially trained unfaithful model for direction extraction")
+    parser.add_argument("--steer_mode", type=str, default="remove", choices=list(STEER_MODES) + ["both"],
+                        help="remove: project the unfaithful direction out; amplify: push along it; both: run each (sanity check)")
+    parser.add_argument("--random_baselines", type=int, default=10, help="Random-direction draws to compare steering against")
+    parser.add_argument("--seed", type=int, default=42, help="Seed for the split (must match training) and graph sampling")
+    parser.add_argument("--out", type=str, default=None, help="Write results as JSON to this path")
     args = parser.parse_args()
     
     # Initialize tracking
@@ -256,10 +265,15 @@ def main():
     successful_tests = 0
     failed_tests = 0
     
-    test_indices = np.random.choice(len(dataset), min(args.num_samples, len(dataset)), replace=False)
+    # Evaluate only on held-out graphs (same split as training), sampled with a seed.
+    train_dataset, _, test_dataset = split_dataset(dataset, seed=args.seed)
+    rng = np.random.default_rng(args.seed)
+    test_indices = rng.choice(len(test_dataset), min(args.num_samples, len(test_dataset)), replace=False)
+    eval_graphs = [test_dataset[int(i)] for i in test_indices]
+    print(f"Evaluating on {len(eval_graphs)} held-out test graphs (seed {args.seed})")
     
-    for idx in tqdm(test_indices, desc="Testing"):
-        data = dataset[int(idx)].to(args.device)
+    for idx, data in tqdm(list(zip(test_indices, eval_graphs)), desc="Testing"):
+        data = data.to(args.device)
         
         try:
             # Get explanation
@@ -337,37 +351,32 @@ def main():
             unfaithful_model.load_state_dict(unfaithful_checkpoint['model_state_dict'])
             unfaithful_model.eval()
         else:
-            print("⚠️  No unfaithful checkpoint provided - using self-comparison (will produce weak directions)")
-            print("   Run FDI pipeline first or provide --unfaithful_checkpoint")
-            unfaithful_model = model
+            raise SystemExit(
+                "--steer needs --unfaithful_checkpoint. Run scripts/run_fdi_pipeline.py "
+                "first; it saves one to ./models/<model>_<dataset>_unfaithful.pt."
+            )
         
-        subset_loader = DataLoader(dataset[:min(32, len(dataset))], batch_size=min(32, len(dataset)))
+        # Extract directions from training graphs, evaluate on held-out ones.
+        subset_loader = DataLoader(train_dataset[:min(32, len(train_dataset))], batch_size=min(32, len(train_dataset)))
         batch_subset = next(iter(subset_loader)).to(args.device)
         directions = extract_faithfulness_directions(model, unfaithful_model, batch_subset, torch.device(args.device), top_k=args.top_k_dirs)
-        controller = SteeringController(model, directions, alpha=args.alpha)
-        steered_logits_list = []
-        original_logits_list = []
-        for idx in test_indices:
-            data = dataset[int(idx)].to(args.device)
-            with torch.no_grad():
-                orig = model(data.x, data.edge_index, data.batch)
-                # Handle tuple returns
-                if isinstance(orig, tuple):
-                    orig = orig[0]
-                steered = steer_inference(model, data, controller)
-                if isinstance(steered, tuple):
-                    steered = steered[0]
-            original_logits_list.append(orig)
-            steered_logits_list.append(steered)
-        original_logits = torch.cat(original_logits_list, dim=0)
-        steered_logits = torch.cat(steered_logits_list, dim=0)
-        cp = causal_precision(original_logits, steered_logits, threshold_drop=0.1)
-        # Example FG using first graph's node norms as proxy distributions
-        node_imp_f = dataset[int(test_indices[0])].x.norm(p=2, dim=1)
-        node_imp_u = node_imp_f + 0.01  # proxy unfaithful distribution
-        log_prob_shift = (torch.log_softmax(steered_logits, dim=1) - torch.log_softmax(original_logits, dim=1)).mean().item()
-        fg = faithfulness_gain(node_imp_f, node_imp_u, log_prob_shift)
-        steering_results = {"causal_precision": cp, "faithfulness_gain": fg, "log_prob_shift": log_prob_shift}
+        device = torch.device(args.device)
+        modes = list(STEER_MODES) if args.steer_mode == "both" else [args.steer_mode]
+        for mode in modes:
+            real = evaluate_steering(model, directions, eval_graphs, device, args.alpha, mode)
+            rand = [
+                evaluate_steering(model, random_directions_like(directions, seed=args.seed + r),
+                                  eval_graphs, device, args.alpha, mode)
+                for r in range(args.random_baselines)
+            ]
+            rand_cp = np.array([r["causal_precision"] for r in rand])
+            rand_shift = np.array([r["log_prob_shift"] for r in rand])
+            steering_results[f"{mode}_causal_precision"] = real["causal_precision"]
+            steering_results[f"{mode}_log_prob_shift"] = real["log_prob_shift"]
+            if len(rand):
+                steering_results[f"{mode}_random_cp_mean"] = float(rand_cp.mean())
+                steering_results[f"{mode}_random_cp_std"] = float(rand_cp.std())
+                steering_results[f"{mode}_random_log_prob_shift_mean"] = float(rand_shift.mean())
     
     print(f"{'='*60}")
     print("Faithfulness Results:")
@@ -382,6 +391,20 @@ def main():
         for k, v in steering_results.items():
             print(f"  {k}: {v:.4f}")
     print(f"{'='*60}")
+
+    if args.out:
+        import json
+        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "config": vars(args),
+            "successful_tests": successful_tests,
+            "failed_tests": failed_tests,
+            "scores": scores.to_dict() if scores is not None else None,
+            "steering": steering_results,
+        }
+        with open(args.out, "w") as f:
+            json.dump(payload, f, indent=2, default=float)
+        print(f"Saved results to {args.out}")
     
     if args.track:
         if scores is not None:

@@ -119,13 +119,14 @@ Apply truncated SVD per layer to obtain low-rank direction matrices \(W_f^{(l)}\
 
 ### Stage 3: Representation Steering
 
-During inference steer activations:
+During inference, steer the post-activation node embeddings (the same points the directions are extracted from), with P = W_f W_fᵀ:
 
 ```
-h̃ = h + α W_f W_fᵀ h
+remove  (default):  h̃ = h − α P h     # α = 1 projects the unfaithful subspace out
+amplify:            h̃ = h + α P h
 ```
 
-The intent is to reduce the projection onto the unfaithful subspace, which should improve causal alignment between predictions and explanations. (As written, a positive α increases it; see open issue 1 in [AUDIT.md](AUDIT.md).)
+Running both (`--steer_mode both`) is the sanity check: if the direction is real, removing it and amplifying it should push in opposite directions. Every steering result is reported next to the same steering along random orthonormal directions of the same rank (`--random_baselines`, default 10), because steering along *any* subspace moves predictions somewhat. If the faithful and unfaithful models produce identical embeddings, extraction raises an error instead of returning an arbitrary basis.
 
 ### Extended Causal Metrics
 
@@ -133,7 +134,7 @@ The intent is to reduce the projection onto the unfaithful subspace, which shoul
 | --- | --- | --- |
 | Causal Precision (CP) | P(prediction changes OR confidence drops past a threshold) after ablating the explanation | Explanatory subgraph necessity |
 | Causal Recall (CR) | Fraction of ground-truth causal nodes recovered | Coverage of causal factors |
-| Faithfulness Gain (FG) | KL(p_faithful ‖ p_unfaithful) + λ·\|Δ log P(y)\| | Improvement from steering |
+| Faithfulness Gain (FG) | KL(p_faithful ‖ p_unfaithful) + λ·\|Δ log P(y)\| | Improvement from steering (not reported yet: it needs explainer masks from both models, see [AUDIT.md](AUDIT.md)) |
 
 ### Implemented Modules
 
@@ -151,8 +152,10 @@ scripts/run_fdi_pipeline.py       # Orchestrates full FDI flow
 python scripts/run_fdi_pipeline.py \
    --model gin --dataset MUTAG \
    --base_checkpoint models/gin_MUTAG_best.pt \
-   --epochs_adv 5 --alpha 0.5
+   --epochs_adv 5 --alpha 0.5 --steer_mode both
 ```
+
+This saves the unfaithful model to `models/gin_MUTAG_unfaithful.pt` for `run_faithfulness_tests.py --steer`.
 
 Configure parameters in `configs/default.yaml` under `fdi:`.
 
@@ -216,13 +219,17 @@ pytest   # includes an offline end-to-end smoke test
 # 1. Train a baseline (downloads MUTAG to data/raw on first run)
 python scripts/train_gnns.py --model gin --dataset MUTAG
 
-# 2. GNNExplainer + necessity / directionality tests (add --steer for steering metrics)
-python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG
-
-# 3. Full FDI pipeline
+# 2. FDI pipeline: adversarial fine-tune, extract directions, steer (saves the unfaithful model)
 python scripts/run_fdi_pipeline.py --model gin --dataset MUTAG \
    --base_checkpoint models/gin_MUTAG_best.pt
+
+# 3. GNNExplainer necessity / directionality tests + steering vs. random directions
+python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
+   --steer --steer_mode both --unfaithful_checkpoint models/gin_MUTAG_unfaithful.pt \
+   --out results/summary/gin_MUTAG_seed42.json
 ```
+
+All three scripts take `--seed` (default 42) and share one 80/10/10 split, so evaluation only uses held-out test graphs. Use the same seed across the three steps.
 
 ## Experiment Tracking
 

@@ -107,28 +107,29 @@ def compute_directionality(
 
 def compute_faithfulness_index(
     necessity: float,
-    sufficiency: float,
+    sufficiency: Optional[float],
     directionality: Optional[float] = None,
     weights: Tuple[float, float, float] = (0.4, 0.4, 0.2)
 ) -> float:
     """
     Compute combined faithfulness index from component scores.
-    
+
+    Components that weren't measured (None) are left out and the remaining
+    weights are renormalized, so a missing test doesn't silently count as 0.
+
     Args:
         necessity: Necessity score
-        sufficiency: Sufficiency score  
-        directionality: Optional directionality score
+        sufficiency: Sufficiency score, or None if not measured
+        directionality: Directionality score, or None if not measured
         weights: Weights for (necessity, sufficiency, directionality)
-        
+
     Returns:
         Combined faithfulness index [0, 1]
     """
-    if directionality is not None:
-        w_nec, w_suf, w_dir = weights
-        return w_nec * necessity + w_suf * sufficiency + w_dir * directionality
-    else:
-        # Only necessity and sufficiency
-        return 0.5 * necessity + 0.5 * sufficiency
+    parts = [(weights[0], necessity), (weights[1], sufficiency), (weights[2], directionality)]
+    parts = [(w, v) for w, v in parts if v is not None]
+    total = sum(w for w, _ in parts)
+    return sum(w * v for w, v in parts) / total
 
 
 def evaluate_faithfulness(
@@ -166,7 +167,7 @@ def evaluate_faithfulness(
         ]
         sufficiency_mean = float(np.mean(sufficiency_scores))
     else:
-        sufficiency_mean = 0.0
+        sufficiency_mean = None  # not measured; excluded from the index
     
     # Compute directionality if available
     if source_ablated_probs is not None and target_ablated_probs is not None:
@@ -191,7 +192,7 @@ def evaluate_faithfulness(
     
     return FaithfulnessScores(
         necessity=necessity_mean,
-        sufficiency=sufficiency_mean,
+        sufficiency=float("nan") if sufficiency_mean is None else sufficiency_mean,
         directionality=directionality_mean,
         faithfulness_index=faithfulness_idx
     )

@@ -16,6 +16,7 @@ import sys
 sys.path.append(str(Path(__file__).parent.parent))
 from src.models.gnn_models import create_model
 from src.utils.tracking import init_experiment, log_metrics, save_artifact, finish_experiment
+from src.utils.splits import split_dataset
 
 
 def train_epoch(model, loader, optimizer, device):
@@ -97,14 +98,7 @@ def main():
     dataset = TUDataset(root=args.data_dir, name=args.dataset)
     
     # Split dataset
-    torch.manual_seed(args.seed)
-    dataset = dataset.shuffle()
-    train_size = int(0.8 * len(dataset))
-    val_size = int(0.1 * len(dataset))
-    
-    train_dataset = dataset[:train_size]
-    val_dataset = dataset[train_size:train_size + val_size]
-    test_dataset = dataset[train_size + val_size:]
+    train_dataset, val_dataset, test_dataset = split_dataset(dataset, seed=args.seed)
     
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True)
     val_loader = DataLoader(val_dataset, batch_size=args.batch_size)
