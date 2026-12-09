@@ -84,6 +84,31 @@ on the old code.
 9. **Causal Recall is implemented but never called.** The synthetic dataset has
    a ground-truth `gt_mask` for the motif nodes, so it can be.
 
+## Decisions (2026-12-09)
+
+Sahith handed these to Claude to decide, since the original reasoning isn't
+recorded anywhere.
+
+1. **Steering sign: remove the direction, as the README says.** Use
+   `h - α W Wᵀ h` (project out the unfaithful subspace), with α in [0, 1] where
+   α = 1 removes it entirely. Also run the opposite sign (`+α`) as a check: if
+   the direction is real, removing it should raise faithfulness and amplifying
+   it should lower it. The sign is an explicit `--steer_mode remove|amplify`
+   flag, default `remove`, so it can't silently flip again.
+2. **Hook where the directions were measured.** Move the steering hooks to the
+   post-activation embeddings the directions are extracted from (after
+   BatchNorm + ReLU for GIN, after ReLU for GCN/GAT), not the raw conv outputs.
+3. **Add the random-direction baseline, and make the null case fail loudly.**
+   For each result, steer along k random orthonormal directions with the same
+   norm (10 draws, fixed seeds) and report the real direction's CP next to the
+   random mean ± std. If the faithful/unfaithful deltas are ~0 (norm < 1e-6),
+   raise instead of returning an arbitrary SVD basis.
+4. While there: evaluate on the held-out split with a fixed seed (item 8), save
+   the unfaithful model from the FDI pipeline (item 4), and drop sufficiency's
+   0.4 weight from the faithfulness index until sufficiency is implemented
+   (item 6), saying so in the README. FG (item 5) and undirected edges (item 7)
+   wait until after the first real MUTAG run.
+
 ## Suggested next steps
 
 1. Decide items 1–3 above, then run MUTAG (GIN, 3 seeds) and save JSON to
