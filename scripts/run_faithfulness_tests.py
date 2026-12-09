@@ -73,8 +73,12 @@ def run_necessity_test(model, data, explanation, ablator, device, top_k=5):
         pred_orig = out_orig.argmax(dim=1).item()
         prob_orig = F.softmax(out_orig, dim=1)[0, pred_orig].item()
     
-    # Get top-k important nodes
+    # Get top-k important nodes. With node_mask_type='attributes' the mask is
+    # [num_nodes, num_features]; reduce it to one score per node first, otherwise
+    # topk picks feature indices and the wrong nodes get ablated.
     node_importance = explanation.node_mask
+    if node_importance.dim() == 2:
+        node_importance = node_importance.sum(dim=1)
     num_nodes = data.x.size(0)
     k_nodes = min(top_k, len(node_importance), num_nodes)
     if k_nodes == 0:
