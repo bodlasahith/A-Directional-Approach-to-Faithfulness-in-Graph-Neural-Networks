@@ -1,0 +1,41 @@
+{
+  "config": {
+    "model": "gin",
+    "dataset": "MUTAG",
+    "explainer": "gnnexplainer",
+    "model_path": "models/seed44/gin_MUTAG_best.pt",
+    "data_dir": "./data/raw",
+    "device": "cpu",
+    "top_k": 5,
+    "num_samples": 50,
+    "track": false,
+    "steer": true,
+    "alpha": 0.5,
+    "top_k_dirs": 4,
+    "unfaithful_checkpoint": "models/seed44/gin_MUTAG_unfaithful.pt",
+    "steer_mode": "both",
+    "random_baselines": 10,
+    "seed": 44,
+    "out": "results/summary/gin_MUTAG_seed44.json"
+  },
+  "successful_tests": 20,
+  "failed_tests": 0,
+  "scores": {
+    "necessity": 0.17670141207212026,
+    "sufficiency": NaN,
+    "directionality": 0.3864785257293947,
+    "faithfulness_index": 0.24662711662454503
+  },
+  "steering": {
+    "remove_causal_precision": 0.6000000238418579,
+    "remove_log_prob_shift": 2.3557534217834473,
+    "remove_random_cp_mean": 0.035000001266598704,
+    "remove_random_cp_std": 0.05937171276303679,
+    "remove_random_log_prob_shift_mean": 0.3883463999256492,
+    "amplify_causal_precision": 0.4000000059604645,
+    "amplify_log_prob_shift": -8.389944076538086,
+    "amplify_random_cp_mean": 0.08500000089406967,
+    "amplify_random_cp_std": 0.10259142175740545,
+    "amplify_random_log_prob_shift_mean": -0.4555507069453597
+  }
+}

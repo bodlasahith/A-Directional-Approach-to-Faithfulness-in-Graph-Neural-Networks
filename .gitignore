@@ -43,14 +43,16 @@ data/processed/*
 !data/processed/.gitkeep
 
 # Models
-models/*.pt
-models/*.pth
+models/**/*.pt
+models/**/*.pth
 models/checkpoints/
 !models/.gitkeep
 
 # Results
 results/*
 !results/.gitkeep
+# Small JSON summaries are committed so numbers in the README can be traced.
+!results/summary/
 wandb/
 *.log
 

@@ -44,7 +44,7 @@ class TestSufficiency:
     def test_partial_sufficiency(self):
         """Test case with partial gain."""
         score = compute_sufficiency(original_prob=0.2, augmented_prob=0.6)
-        assert score == 0.5
+        assert score == pytest.approx(0.5)
 
 
 class TestDirectionality:

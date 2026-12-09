@@ -1,5 +1,9 @@
 # A Directional Approach to Faithfulness in Graph Neural Networks
 
+> **Status:** work in progress. The code runs end to end, but there are no
+> published results yet. See [AUDIT.md](AUDIT.md) for what has been checked,
+> bugs fixed, and open issues before any numbers are reported.
+
 ## Project Overview
 
 This project applies directionality-based faithfulness detection to Graph Neural Networks (GNNs), inspired by causal intervention methods from Chain-of-Thought (CoT) monitoring. We measure whether GNN explanations are faithful by testing directional consistency of node/edge importance through ablation studies.
@@ -49,61 +53,29 @@ This project applies directionality-based faithfulness detection to Graph Neural
 
 ## Project Structure
 
+What is in the repo today (planned modules such as explainer comparison and
+spurious-feature detection are not written yet):
+
 ```
-gnn-faithfulness/
-├── data/
-│   ├── raw/              # Original graph datasets
-│   ├── processed/        # Preprocessed graphs
-│   └── synthetic/        # Synthetic test cases
-│
-├── src/
-│   ├── models/
-│   │   ├── gnn_models.py         # GNN architectures
-│   │   └── explainers.py         # Explanation methods
-│   │
-│   ├── faithfulness/
-│   │   ├── ablation.py           # Node/edge ablation
-│   │   ├── directionality.py    # Directional tests
-│   │   ├── necessity.py          # Necessity scoring
-│   │   └── sufficiency.py        # Sufficiency scoring
-│   │
-│   ├── experiments/
-│   │   ├── baseline.py           # Baseline experiments
-│   │   ├── spurious_detection.py # Detect spurious features
-│   │   └── comparative.py        # Compare explainers
-│   │
-│   └── utils/
-│       ├── graph_utils.py        # Graph manipulation
-│       ├── metrics.py            # Faithfulness metrics
-│       └── tracking.py           # Experiment tracking
-│
-├── notebooks/
-│   ├── 01_data_exploration.ipynb
-│   ├── 02_baseline_experiments.ipynb
-│   ├── 03_directionality_analysis.ipynb
-│   └── 04_spurious_features.ipynb
-│
-├── scripts/
-│   ├── download_datasets.py
-│   ├── train_gnns.py
-│   ├── generate_explanations.py
-│   └── run_faithfulness_tests.py
-│
-├── configs/
-│   ├── model_config.yaml
-│   ├── experiment_config.yaml
-│   └── wandb_config.json
-│
-├── results/
-│   ├── baseline/
-│   ├── directionality/
-│   └── plots/
-│
-├── tests/
-│   └── test_faithfulness.py
-│
-├── pyproject.toml
-└── README.md
+src/
+├── models/gnn_models.py          # GCN, GAT, GIN (optionally return per-layer embeddings)
+├── faithfulness/
+│   ├── ablation.py               # Node / edge / directional (source vs target) ablation
+│   ├── adversarial.py            # FDI stage 1: adversarial "unfaithful" fine-tuning
+│   ├── diffing.py                # FDI stage 2: embedding deltas + SVD directions
+│   ├── steering.py               # FDI stage 3: activation-steering hooks
+│   └── metrics_extended.py       # Causal precision / recall, faithfulness gain
+└── utils/
+    ├── metrics.py                # Necessity, sufficiency, directionality, combined index
+    └── tracking.py               # Optional Weights & Biases logging
+scripts/
+├── train_gnns.py                 # Train a baseline on a TUDataset (e.g. MUTAG)
+├── run_faithfulness_tests.py     # GNNExplainer + necessity / directionality (+ --steer)
+└── run_fdi_pipeline.py           # Full FDI flow
+tests/                            # Unit tests + offline smoke test (synthetic motif graphs)
+notebooks/01_baseline_experiments.ipynb
+configs/default.yaml
+CS 512 - Abstract, Intro, and Related works.pdf   # Course write-up draft
 ```
 
 ## Key Metrics
@@ -147,21 +119,22 @@ Apply truncated SVD per layer to obtain low-rank direction matrices \(W_f^{(l)}\
 
 ### Stage 3: Representation Steering
 
-During inference steer activations:
+During inference, steer the post-activation node embeddings (the same points the directions are extracted from), with P = W_f W_fᵀ:
 
 ```
-	ilde{h} = h + α W_f W_f^T h
+remove  (default):  h̃ = h − α P h     # α = 1 projects the unfaithful subspace out
+amplify:            h̃ = h + α P h
 ```
 
-Reducing projection onto unfaithful subspace should improve causal alignment between predictions and explanations.
+Running both (`--steer_mode both`) is the sanity check: if the direction is real, removing it and amplifying it should push in opposite directions. Every steering result is reported next to the same steering along random orthonormal directions of the same rank (`--random_baselines`, default 10), because steering along *any* subspace moves predictions somewhat. If the faithful and unfaithful models produce identical embeddings, extraction raises an error instead of returning an arbitrary basis.
 
 ### Extended Causal Metrics
 
-| Metric                 | Definition                                                    | Purpose                        |
-| ---------------------- | ------------------------------------------------------------- | ------------------------------ | ----------------- | ---------- | --- | ------------------------- |
-| Causal Precision (CP)  | P(pred changes OR confidence drop after ablating explanation) | Explanatory subgraph necessity |
-| Causal Recall (CR)     | Fraction of ground-truth causal nodes recovered               | Coverage of causal factors     |
-| Faithfulness Gain (FG) | KL(p_faithful                                                 |                                | p_unfaithful) + λ | Δ log P(y) |     | Improvement from steering |
+| Metric | Definition | Purpose |
+| --- | --- | --- |
+| Causal Precision (CP) | P(prediction changes OR confidence drops past a threshold) after ablating the explanation | Explanatory subgraph necessity |
+| Causal Recall (CR) | Fraction of ground-truth causal nodes recovered | Coverage of causal factors |
+| Faithfulness Gain (FG) | KL(p_faithful ‖ p_unfaithful) + λ·\|Δ log P(y)\| | Improvement from steering (not reported yet: it needs explainer masks from both models, see [AUDIT.md](AUDIT.md)) |
 
 ### Implemented Modules
 
@@ -179,37 +152,38 @@ scripts/run_fdi_pipeline.py       # Orchestrates full FDI flow
 python scripts/run_fdi_pipeline.py \
    --model gin --dataset MUTAG \
    --base_checkpoint models/gin_MUTAG_best.pt \
-   --epochs_adv 5 --alpha 0.5
+   --epochs_adv 5 --alpha 0.5 --steer_mode both
 ```
+
+This saves the unfaithful model to `models/gin_MUTAG_unfaithful.pt` for `run_faithfulness_tests.py --steer`.
 
 Configure parameters in `configs/default.yaml` under `fdi:`.
 
 ## Datasets
 
-- **Synthetic**: Graphs with known ground truth explanations
-- **MUTAG**: Molecular property prediction
-- **BA-Shapes**: Community detection with planted motifs
-- **Graph-SST2**: Sentiment analysis on dependency graphs
-- **Citation networks**: Node classification (Cora, CiteSeer, PubMed)
+Scripts load any [TUDataset](https://chrsmrrs.github.io/datasets/) by name (downloaded on first use); **MUTAG** is the default.
+A small synthetic motif dataset with ground-truth explanations lives in `tests/synthetic.py` (used by the smoke test).
+
+Planned: BA-Shapes, Graph-SST2, and citation networks (Cora, CiteSeer, PubMed).
 
 ## Roadmap
 
 ### Phase 1: Foundation (Weeks 1-2)
 
-- [ ] Set up project structure
+- [x] Set up project structure
 - [ ] Download and preprocess datasets
-- [ ] Implement baseline GNN models
+- [x] Implement baseline GNN models (GCN, GAT, GIN)
 - [ ] Train models on benchmark tasks
 
 ### Phase 2: Explanation Baseline (Weeks 3-4)
 
-- [ ] Integrate existing explainers (GNNExplainer, PGExplainer)
+- [ ] Integrate existing explainers (GNNExplainer done; PGExplainer not yet)
 - [ ] Generate explanations for test sets
 - [ ] Establish baseline explanation quality metrics
 
 ### Phase 3: Directionality Testing (Weeks 5-6)
 
-- [ ] Implement ablation framework
+- [x] Implement ablation framework
 - [ ] Run necessity/sufficiency tests
 - [ ] Compute directional asymmetry scores
 - [ ] Visualize directionality patterns
@@ -231,36 +205,31 @@ Configure parameters in `configs/default.yaml` under `fdi:`.
 ## Installation
 
 ```bash
-# Clone repository
-git clone https://github.com/YOUR_USERNAME/gnn-faithfulness.git
-cd gnn-faithfulness
-
-# Create environment
-python -m venv venv
-source venv/bin/activate  # or `venv\Scripts\activate` on Windows
-
-# Install dependencies
+git clone https://github.com/bodlasahith/A-Directional-Approach-to-Faithfulness-in-Graph-Neural-Networks.git
+cd A-Directional-Approach-to-Faithfulness-in-Graph-Neural-Networks
+python -m venv venv && source venv/bin/activate   # or venv\Scripts\activate on Windows
 pip install -r requirements.txt
-
-# Install project in editable mode
-pip install -e .
+pip install pytest
+pytest   # includes an offline end-to-end smoke test
 ```
 
 ## Quick Start
 
 ```bash
-# 1. Download datasets
-python scripts/download_datasets.py --datasets mutag ba-shapes
+# 1. Train a baseline (downloads MUTAG to data/raw on first run)
+python scripts/train_gnns.py --model gin --dataset MUTAG
 
-# 2. Train GNN models
-python scripts/train_gnns.py --dataset mutag --model gcn
+# 2. FDI pipeline: adversarial fine-tune, extract directions, steer (saves the unfaithful model)
+python scripts/run_fdi_pipeline.py --model gin --dataset MUTAG \
+   --base_checkpoint models/gin_MUTAG_best.pt
 
-# 3. Generate explanations
-python scripts/generate_explanations.py --dataset mutag --explainer gnnexplainer
-
-# 4. Run faithfulness tests
-python scripts/run_faithfulness_tests.py --dataset mutag --test directionality
+# 3. GNNExplainer necessity / directionality tests + steering vs. random directions
+python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
+   --steer --steer_mode both --unfaithful_checkpoint models/gin_MUTAG_unfaithful.pt \
+   --out results/summary/gin_MUTAG_seed42.json
 ```
+
+All three scripts take `--seed` (default 42) and share one 80/10/10 split, so evaluation only uses held-out test graphs. Use the same seed across the three steps.
 
 ## Experiment Tracking
 
@@ -277,8 +246,8 @@ run = init_experiment(
 
 # Log metrics
 log_metrics({
-    "faithfulness_score": 0.73,
-    "directional_asymmetry": 0.45
+    "faithfulness_score": score,          # your computed values
+    "directional_asymmetry": asymmetry
 })
 ```
 
@@ -294,7 +263,7 @@ log_metrics({
 ```bibtex
 @inproceedings{gnn-directionality-faithfulness,
   title={A Directional Approach to Faithfulness in Graph Neural Networks},
-  author={Your Name},
+  author={Sahith Bodla},
   booktitle={CS 512 - Project},
   year={2025}
 }
@@ -302,8 +271,8 @@ log_metrics({
 
 ## License
 
-MIT License
+MIT License. See [LICENSE](LICENSE).
 
 ## Contact
 
-For questions or collaboration: [your email]
+Questions or collaboration: open an issue on this repo.

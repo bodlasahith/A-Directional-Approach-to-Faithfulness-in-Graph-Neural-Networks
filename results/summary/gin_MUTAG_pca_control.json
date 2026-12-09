@@ -1,0 +1,35 @@
+{
+  "42": {
+    "subspace_overlap_per_layer": [
+      0.224,
+      0.389,
+      0.731
+    ],
+    "fdi_remove_cp": 0.8999999761581421,
+    "pca_remove_cp": 0.6000000238418579,
+    "fdi_amplify_cp": 0.20000000298023224,
+    "pca_amplify_cp": 0.44999998807907104
+  },
+  "43": {
+    "subspace_overlap_per_layer": [
+      0.272,
+      0.486,
+      0.754
+    ],
+    "fdi_remove_cp": 0.3499999940395355,
+    "pca_remove_cp": 0.8999999761581421,
+    "fdi_amplify_cp": 0.0,
+    "pca_amplify_cp": 0.0
+  },
+  "44": {
+    "subspace_overlap_per_layer": [
+      0.207,
+      0.535,
+      0.718
+    ],
+    "fdi_remove_cp": 0.6000000238418579,
+    "pca_remove_cp": 0.8500000238418579,
+    "fdi_amplify_cp": 0.4000000059604645,
+    "pca_amplify_cp": 0.3499999940395355
+  }
+}

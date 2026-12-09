@@ -67,11 +67,16 @@ def adversarial_finetune(
     model.train()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
 
-    # Attach masks to dataset objects for convenience
+    # Attach masks to per-graph copies. Indexing a PyG dataset returns a fresh
+    # Data object each time, so setting an attribute while iterating the dataset
+    # is lost and the auxiliary loss silently stays at zero.
+    graphs = []
     for data, mask in zip(train_dataset, misleading_masks):
+        data = data.clone()
         data.mis_mask = mask
+        graphs.append(data)
 
-    loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    loader = DataLoader(graphs, batch_size=batch_size, shuffle=True)
 
     for epoch in range(1, epochs + 1):
         total_loss = 0.0
@@ -104,7 +109,7 @@ def adversarial_finetune(
             total_loss += loss.item() * batch.num_graphs
 
         if epoch % 2 == 0:
-            print(f"[Adversarial FT] Epoch {epoch}/{epochs} loss={total_loss/len(train_dataset):.4f}")
+            print(f"[Adversarial FT] Epoch {epoch}/{epochs} loss={total_loss/len(graphs):.4f}")
 
     return model
 

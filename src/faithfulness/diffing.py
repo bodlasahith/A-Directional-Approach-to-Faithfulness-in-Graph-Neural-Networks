@@ -48,6 +48,9 @@ def compute_deltas(base_embeds: List[torch.Tensor], unfaithful_embeds: List[torc
     return deltas
 
 
+NULL_DELTA_TOL = 1e-6
+
+
 def svd_directions(deltas: List[torch.Tensor], top_k: int = 4) -> List[torch.Tensor]:
     """Perform truncated SVD on layer-wise delta matrices treating nodes as samples.
 
@@ -59,7 +62,15 @@ def svd_directions(deltas: List[torch.Tensor], top_k: int = 4) -> List[torch.Ten
         List of direction matrices [hidden_dim, top_k].
     """
     directions = []
-    for delta in deltas:
+    for layer, delta in enumerate(deltas):
+        if delta.norm() < NULL_DELTA_TOL:
+            # Identical models: SVD would still return an arbitrary orthonormal
+            # basis, and steering along it would look like a real effect.
+            raise ValueError(
+                f"Layer {layer} deltas are ~0 (norm {delta.norm():.2e}); the faithful "
+                "and unfaithful models produce the same embeddings, so there is no "
+                "direction to extract. Pass a real unfaithful checkpoint."
+            )
         # Center nodes to reduce noise.
         X = delta - delta.mean(dim=0, keepdim=True)
         # Compute covariance approximation; use torch.linalg.svd for stability.
