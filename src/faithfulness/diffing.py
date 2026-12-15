@@ -78,8 +78,9 @@ def svd_directions(deltas: List[torch.Tensor], top_k: int = 4) -> List[torch.Ten
             U, S, Vh = torch.linalg.svd(X, full_matrices=False)
         except RuntimeError:
             # Fallback to power iteration (simplified) if SVD fails.
-            Vh = power_iteration(X, top_k)
-            directions.append(Vh)
+            # power_iteration returns [top_k, hidden_dim]; store [hidden_dim, top_k]
+            # like the SVD path so the projector W W^T has the right shape.
+            directions.append(power_iteration(X, top_k).T.contiguous())
             continue
         # Right singular vectors are rows of Vh; take top-k
         V_top = Vh[:top_k].T  # [hidden_dim, top_k]
@@ -127,6 +128,25 @@ def extract_faithfulness_directions(
     deltas = compute_deltas(base_embeds, unfaithful_embeds)
     direction_list = svd_directions(deltas, top_k=top_k)
     return build_direction_matrices(direction_list)
+
+
+def pca_directions(
+    model: nn.Module,
+    batch,
+    device: torch.device,
+    top_k: int = 4,
+) -> Dict[int, torch.Tensor]:
+    """Variance control: the model's own top-k principal components per layer.
+
+    Same shapes as `extract_faithfulness_directions`, so the two can be swapped
+    into a SteeringController. If steering along these moves things as much as
+    the FDI directions, the FDI effect is explained by variance alone.
+    """
+    out = {}
+    for i, e in enumerate(collect_embeddings(model, batch, device)):
+        X = e - e.mean(dim=0, keepdim=True)
+        out[i] = torch.linalg.svd(X, full_matrices=False)[2][:top_k].T.contiguous()
+    return out
 
 
 # Example self-test (requires prepared models and batch)
