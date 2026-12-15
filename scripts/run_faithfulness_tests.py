@@ -27,11 +27,12 @@ from src.faithfulness.ablation import NodeAblator, DirectionalAblator
 from src.utils.metrics import evaluate_faithfulness
 from src.faithfulness.steering import (
     STEER_MODES,
+    SteeringController,
     evaluate_steering,
     random_directions_like,
 )
 from src.utils.splits import split_dataset
-from src.faithfulness.diffing import extract_faithfulness_directions
+from src.faithfulness.diffing import extract_faithfulness_directions, pca_directions
 from src.utils.tracking import init_experiment, log_metrics, finish_experiment
 
 
@@ -184,6 +185,110 @@ def run_directionality_test(model, data, explanation, dir_ablator, device, top_k
     return prob_orig, np.array(source_probs), np.array(target_probs)
 
 
+def run_faithfulness_suite(model, explainer, graphs, node_ablator, dir_ablator, device,
+                           top_k=5, desc="Testing"):
+    """Explain each graph with `explainer`, then run necessity + directionality.
+
+    Whatever forward hooks are on `model` (e.g. a SteeringController) stay
+    active for the explainer and every ablation pass, so this measures how
+    faithful the explainer is to the model *as currently steered*.
+
+    Returns a dict with the FaithfulnessScores (or None), success/failure
+    counts, and the model's accuracy on `graphs` under the same hooks.
+    """
+    original_probs, ablated_probs = [], []
+    source_ablated_all, target_ablated_all = [], []
+    correct, successful_tests, failed_tests = 0, 0, 0
+
+    for idx, data in enumerate(tqdm(graphs, desc=desc)):
+        data = data.to(device)
+        try:
+            explanation, pred, _ = get_explanation(explainer, model, data)
+            correct += int(pred == int(data.y.view(-1)[0]))
+
+            prob_orig, prob_abl = run_necessity_test(
+                model, data, explanation, node_ablator, device, top_k=top_k
+            )
+            original_probs.append(prob_orig)
+            ablated_probs.append(prob_abl)
+
+            _, src_probs, tgt_probs = run_directionality_test(
+                model, data, explanation, dir_ablator, device, top_k=3
+            )
+            source_ablated_all.append(src_probs.mean())
+            target_ablated_all.append(tgt_probs.mean())
+            successful_tests += 1
+        except Exception as e:
+            # Track errors but continue
+            failed_tests += 1
+            if failed_tests <= 3:  # Print first few errors for debugging
+                import traceback
+                print(f"\nError on graph {idx}:")
+                print(f"  Graph shape: {data.x.shape}, edges: {data.edge_index.shape}")
+                print(f"  Error: {e}")
+                if failed_tests == 1:
+                    print("  Full traceback:")
+                    traceback.print_exc()
+
+    scores = None
+    if successful_tests:
+        scores = evaluate_faithfulness(
+            np.array(original_probs),
+            np.array(ablated_probs),
+            None,  # No sufficiency test
+            np.array(source_ablated_all),
+            np.array(target_ablated_all),
+        )
+    return {
+        "scores": scores,
+        "successful_tests": successful_tests,
+        "failed_tests": failed_tests,
+        "accuracy": correct / successful_tests if successful_tests else None,
+    }
+
+
+def clear_explainer_state(model):
+    """Reset edge-mask state PyG's explainer can leave on message-passing layers."""
+    for module in model.modules():
+        if hasattr(module, '_edge_mask'):
+            module._edge_mask = None
+        if hasattr(module, '_loop_mask'):
+            module._loop_mask = None
+        if hasattr(module, '_apply_sigmoid'):
+            module._apply_sigmoid = True
+
+
+def steered_faithfulness(model, explainer, graphs, conditions, node_ablator, dir_ablator,
+                         device, alpha, top_k=5):
+    """Re-run the faithfulness suite with each steering condition's hooks applied.
+
+    `conditions` maps a name to (direction_matrices, mode). The question this
+    answers is the project's actual claim: does removing the unfaithfulness
+    direction make the explainer *more faithful* to the model, compared with
+    no steering and with control directions (PCA, random)?
+    """
+    results = {}
+    for name, (directions, mode) in conditions.items():
+        clear_explainer_state(model)
+        controller = SteeringController(model, directions, alpha=alpha, mode=mode)
+        controller.apply()
+        try:
+            suite = run_faithfulness_suite(
+                model, explainer, graphs, node_ablator, dir_ablator, device,
+                top_k=top_k, desc=f"Steered: {name}",
+            )
+        finally:
+            controller.clear()
+        results[name] = {
+            "mode": mode,
+            "accuracy": suite["accuracy"],
+            "successful_tests": suite["successful_tests"],
+            "failed_tests": suite["failed_tests"],
+            "scores": suite["scores"].to_dict() if suite["scores"] is not None else None,
+        }
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="gcn", choices=["gcn", "gat", "gin"])
@@ -203,6 +308,10 @@ def main():
                         help="remove: project the unfaithful direction out; amplify: push along it; both: run each (sanity check)")
     parser.add_argument("--random_baselines", type=int, default=10, help="Random-direction draws to compare steering against")
     parser.add_argument("--seed", type=int, default=42, help="Seed for the split (must match training) and graph sampling")
+    parser.add_argument("--steered_faithfulness", action="store_true",
+                        help="With --steer: re-run the explainer tests with FDI / PCA / random steering hooks active")
+    parser.add_argument("--steered_random_draws", type=int, default=3,
+                        help="Random-direction conditions for --steered_faithfulness (each re-runs GNNExplainer)")
     parser.add_argument("--out", type=str, default=None, help="Write results as JSON to this path")
     args = parser.parse_args()
     
@@ -255,86 +364,31 @@ def main():
     node_ablator = NodeAblator(ablation_mode="zero")
     dir_ablator = DirectionalAblator(node_ablator)
     
-    # Run tests
-    print(f"\nRunning faithfulness tests on {args.num_samples} graphs...")
-    
-    original_probs = []
-    ablated_probs = []
-    source_ablated_all = []
-    target_ablated_all = []
-    successful_tests = 0
-    failed_tests = 0
-    
     # Evaluate only on held-out graphs (same split as training), sampled with a seed.
     train_dataset, _, test_dataset = split_dataset(dataset, seed=args.seed)
     rng = np.random.default_rng(args.seed)
     test_indices = rng.choice(len(test_dataset), min(args.num_samples, len(test_dataset)), replace=False)
     eval_graphs = [test_dataset[int(i)] for i in test_indices]
-    print(f"Evaluating on {len(eval_graphs)} held-out test graphs (seed {args.seed})")
-    
-    for idx, data in tqdm(list(zip(test_indices, eval_graphs)), desc="Testing"):
-        data = data.to(args.device)
-        
-        try:
-            # Get explanation
-            explanation, pred, prob = get_explanation(explainer, model, data)
-            
-            # Necessity test
-            prob_orig, prob_abl = run_necessity_test(
-                model, data, explanation, node_ablator, args.device, top_k=args.top_k
-            )
-            original_probs.append(prob_orig)
-            ablated_probs.append(prob_abl)
-            
-            # Directionality test
-            prob_orig_dir, src_probs, tgt_probs = run_directionality_test(
-                model, data, explanation, dir_ablator, args.device, top_k=3
-            )
-            source_ablated_all.append(src_probs.mean())
-            target_ablated_all.append(tgt_probs.mean())
-            successful_tests += 1
-            
-        except Exception as e:
-            # Track errors but continue
-            failed_tests += 1
-            if failed_tests <= 3:  # Print first few errors for debugging
-                import traceback
-                print(f"\nError on graph {idx}:")
-                print(f"  Graph shape: {data.x.shape}, edges: {data.edge_index.shape}")
-                print(f"  Error: {e}")
-                if failed_tests == 1:
-                    print("  Full traceback:")
-                    traceback.print_exc()
-            continue
-    
+    print(f"\nRunning faithfulness tests on {len(eval_graphs)} held-out test graphs (seed {args.seed})")
+
+    suite = run_faithfulness_suite(
+        model, explainer, eval_graphs, node_ablator, dir_ablator, args.device, top_k=args.top_k
+    )
+    scores = suite["scores"]
+    successful_tests, failed_tests = suite["successful_tests"], suite["failed_tests"]
     print(f"\nCompleted: {successful_tests} successful, {failed_tests} failed")
-    
-    # Compute faithfulness scores
-    if successful_tests == 0:
+    if scores is None:
         print("\n⚠️  No successful tests - cannot compute faithfulness metrics")
         print("   All graphs failed during explanation generation.")
-        scores = None
-    else:
-        scores = evaluate_faithfulness(
-            np.array(original_probs),
-            np.array(ablated_probs),
-            None,  # No sufficiency test
-            np.array(source_ablated_all),
-            np.array(target_ablated_all)
-        )
 
     # Optional steering evaluation (simplified): extract directions using subset graphs
     steering_results = {}
+    steered = {}
+    if args.steered_faithfulness and not args.steer:
+        raise SystemExit("--steered_faithfulness needs --steer and --unfaithful_checkpoint.")
     if args.steer:
         print("\nExtracting directions for steering...")
-        # Clear any lingering explainer state from PyG
-        for module in model.modules():
-            if hasattr(module, '_edge_mask'):
-                module._edge_mask = None
-            if hasattr(module, '_loop_mask'):
-                module._loop_mask = None
-            if hasattr(module, '_apply_sigmoid'):
-                module._apply_sigmoid = True
+        clear_explainer_state(model)
         
         # Load unfaithful model if provided
         if args.unfaithful_checkpoint:
@@ -377,6 +431,29 @@ def main():
                 steering_results[f"{mode}_random_cp_mean"] = float(rand_cp.mean())
                 steering_results[f"{mode}_random_cp_std"] = float(rand_cp.std())
                 steering_results[f"{mode}_random_log_prob_shift_mean"] = float(rand_shift.mean())
+
+        if args.steered_faithfulness:
+            # Does steering change how faithful the explainer is? Baseline (no
+            # hooks) vs. FDI remove/amplify vs. PCA (variance control) vs. random.
+            conditions = {
+                "fdi_remove": (directions, "remove"),
+                "fdi_amplify": (directions, "amplify"),
+                "pca_remove": (pca_directions(model, batch_subset, device, top_k=args.top_k_dirs), "remove"),
+            }
+            for r in range(args.steered_random_draws):
+                conditions[f"random{r}_remove"] = (
+                    random_directions_like(directions, seed=args.seed + r), "remove")
+            steered = steered_faithfulness(
+                model, explainer, eval_graphs, conditions, node_ablator, dir_ablator,
+                args.device, args.alpha, top_k=args.top_k,
+            )
+            steered = {"unsteered": {
+                "mode": None,
+                "accuracy": suite["accuracy"],
+                "successful_tests": successful_tests,
+                "failed_tests": failed_tests,
+                "scores": scores.to_dict() if scores is not None else None,
+            }, **steered}
     
     print(f"{'='*60}")
     print("Faithfulness Results:")
@@ -390,6 +467,13 @@ def main():
         print("\nSteering Extended Metrics:")
         for k, v in steering_results.items():
             print(f"  {k}: {v:.4f}")
+    if steered:
+        print("\nExplainer faithfulness under steering (necessity / directionality / index / acc):")
+        for name, row in steered.items():
+            sc = row["scores"] or {}
+            fmt = lambda v: "  n/a " if v is None else f"{v:.4f}"
+            print(f"  {name:<16} {fmt(sc.get('necessity'))} {fmt(sc.get('directionality'))} "
+                  f"{fmt(sc.get('faithfulness_index'))} {fmt(row['accuracy'])}")
     print(f"{'='*60}")
 
     if args.out:
@@ -401,6 +485,7 @@ def main():
             "failed_tests": failed_tests,
             "scores": scores.to_dict() if scores is not None else None,
             "steering": steering_results,
+            "steered_faithfulness": steered,
         }
         with open(args.out, "w") as f:
             json.dump(payload, f, indent=2, default=float)
