@@ -128,6 +128,8 @@ amplify:            h̃ = h + α P h
 
 Running both (`--steer_mode both`) is the sanity check: if the direction is real, removing it and amplifying it should push in opposite directions. Every steering result is reported next to the same steering along random orthonormal directions of the same rank (`--random_baselines`, default 10), because steering along *any* subspace moves predictions somewhat. If the faithful and unfaithful models produce identical embeddings, extraction raises an error instead of returning an arbitrary basis.
 
+Prediction changes alone can't show that removing the direction makes explanations *more faithful*. `--steered_faithfulness` asks that directly: it re-runs GNNExplainer and the necessity / directionality tests with the steering hooks active, for no steering, FDI remove, FDI amplify, the base model's own top principal components (variance control) and random directions (`--steered_random_draws`, default 3), and reports each condition's scores plus the steered model's accuracy. The hypothesis predicts FDI remove > unsteered > FDI amplify, with PCA and random removal not matching it.
+
 ### Extended Causal Metrics
 
 | Metric | Definition | Purpose |
@@ -227,6 +229,12 @@ python scripts/run_fdi_pipeline.py --model gin --dataset MUTAG \
 python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
    --steer --steer_mode both --unfaithful_checkpoint models/gin_MUTAG_unfaithful.pt \
    --out results/summary/gin_MUTAG_seed42.json
+
+# 3b. Same, plus explainer faithfulness re-measured under each steering condition
+#     (re-runs GNNExplainer 7 times; a few minutes on CPU for MUTAG's 20 test graphs)
+python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
+   --steer --steer_mode both --unfaithful_checkpoint models/gin_MUTAG_unfaithful.pt \
+   --steered_faithfulness --out results/summary/gin_MUTAG_steered_seed42.json
 ```
 
 All three scripts take `--seed` (default 42) and share one 80/10/10 split, so evaluation only uses held-out test graphs. Use the same seed across the three steps.

@@ -163,7 +163,8 @@ What this does and doesn't show:
 
 ## Suggested next steps (updated after the first results)
 
-1. **Measure faithfulness on the steered model, not prediction change.** Re-run
+1. **Measure faithfulness on the steered model, not prediction change.**
+   (Implemented 2026-12-15 as `--steered_faithfulness`, see below; needs a MUTAG run.) Re-run
    GNNExplainer necessity/directionality with the remove hook active and
    compare to the unsteered model. That's the actual claim the project makes.
 2. **Add the variance control to the main scripts** (`--pca_baseline`) and
@@ -176,6 +177,52 @@ What this does and doesn't show:
    small. Then items 5 and 7 from the open issues.
 5. Then rewrite the README as a short paper, including the negative result
    above if it holds.
+
+## Steered faithfulness (implemented 2026-12-15, not yet run on MUTAG)
+
+Next step 1 above is in `run_faithfulness_tests.py --steered_faithfulness`
+(needs `--steer` and the unfaithful checkpoint). It re-runs GNNExplainer +
+necessity + directionality with the steering hooks attached to the model, so
+both the explanation and the ablations see the steered model, under these
+conditions: `unsteered` (the normal run), `fdi_remove`, `fdi_amplify`,
+`pca_remove` (the base model's top-k principal components, now
+`pca_directions()` in `diffing.py`, shared with `run_pca_control.py`) and
+`random<r>_remove`. Each row also records the steered model's accuracy on the
+same graphs, because steering can flip predictions and the explainer then
+explains a different class. JSON key: `steered_faithfulness`.
+
+What would support the hypothesis: necessity/index for `fdi_remove` above
+`unsteered` above `fdi_amplify`, consistently across seeds, with
+`pca_remove` and the random draws not matching `fdi_remove`, and accuracy
+roughly unchanged.
+
+Verified only on the synthetic motif set (pytest, plus one 12-graph CLI run
+whose numbers are not results: the stand-in model was 42% accurate). Two
+things that run showed, worth knowing before reading MUTAG numbers:
+
+- **Random draws vary a lot** (index 0.26 to 0.35 across 3 draws on 12
+  graphs), so a single FDI-vs-unsteered gap means little without the random
+  spread next to it; raise `--steered_random_draws` if time allows.
+- **Normalized directionality can exceed 1** (1.05 in one condition):
+  `|drop_src - drop_tgt| / max(|drop_src|, |drop_tgt|)` reaches 2 when the
+  two drops have opposite signs, so the "index in [0, 1]" assumption doesn't
+  hold. Not changed here; decide whether to clip, use the absolute version, or
+  report it separately.
+
+Also fixed: `svd_directions`' power-iteration fallback stored `[k, hidden]`
+instead of `[hidden, k]` (only hit if SVD fails).
+
+Local run (≈ few minutes per seed on CPU), using the existing checkpoints:
+
+```bash
+for s in 42 43 44; do
+  python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG --seed $s \
+    --model_path models/seed$s/gin_MUTAG_best.pt \
+    --unfaithful_checkpoint models/seed$s/gin_MUTAG_unfaithful.pt \
+    --steer --steer_mode both --steered_faithfulness \
+    --out results/summary/gin_MUTAG_steered_seed$s.json
+done
+```
 
 ## Original suggested next steps
 
