@@ -15,7 +15,7 @@ import torch
 from torch_geometric.datasets import TUDataset
 from torch_geometric.loader import DataLoader
 from src.models.gnn_models import create_model
-from src.faithfulness.diffing import collect_embeddings, extract_faithfulness_directions
+from src.faithfulness.diffing import extract_faithfulness_directions, pca_directions
 from src.faithfulness.steering import evaluate_steering
 from src.utils.splits import split_dataset
 
@@ -33,11 +33,7 @@ for seed in (42, 43, 44):
     unf = load(f"models/seed{seed}/gin_MUTAG_unfaithful.pt")
     batch = next(iter(DataLoader(train[:32], batch_size=32)))
     fdi = extract_faithfulness_directions(base, unf, batch, dev, top_k=4)
-    embeds = collect_embeddings(base, batch, dev)
-    pca = {}
-    for i, e in enumerate(embeds):
-        X = e - e.mean(0, keepdim=True)
-        pca[i] = torch.linalg.svd(X, full_matrices=False)[2][:4].T.contiguous()
+    pca = pca_directions(base, batch, dev, top_k=4)
     # Overlap: mean squared cosine between FDI subspace and PCA subspace per layer (1 = identical).
     overlap = [float((fdi[i].T @ pca[i]).pow(2).sum() / 4) for i in fdi]
     graphs = list(DataLoader(test, batch_size=1))

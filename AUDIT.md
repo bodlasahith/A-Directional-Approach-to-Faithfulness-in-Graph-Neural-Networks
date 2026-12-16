@@ -163,7 +163,8 @@ What this does and doesn't show:
 
 ## Suggested next steps (updated after the first results)
 
-1. **Measure faithfulness on the steered model, not prediction change.** Re-run
+1. **Measure faithfulness on the steered model, not prediction change.**
+   (Implemented and run 2026-12-15 as `--steered_faithfulness`; result below is negative.) Re-run
    GNNExplainer necessity/directionality with the remove hook active and
    compare to the unsteered model. That's the actual claim the project makes.
 2. **Add the variance control to the main scripts** (`--pca_baseline`) and
@@ -176,6 +177,85 @@ What this does and doesn't show:
    small. Then items 5 and 7 from the open issues.
 5. Then rewrite the README as a short paper, including the negative result
    above if it holds.
+
+## Steered faithfulness (implemented 2026-12-15, run on MUTAG 2026-12-15)
+
+Next step 1 above is in `run_faithfulness_tests.py --steered_faithfulness`
+(needs `--steer` and the unfaithful checkpoint). It re-runs GNNExplainer +
+necessity + directionality with the steering hooks attached to the model, so
+both the explanation and the ablations see the steered model, under these
+conditions: `unsteered` (the normal run), `fdi_remove`, `fdi_amplify`,
+`pca_remove` (the base model's top-k principal components, now
+`pca_directions()` in `diffing.py`, shared with `run_pca_control.py`) and
+`random<r>_remove`. Each row also records the steered model's accuracy on the
+same graphs, because steering can flip predictions and the explainer then
+explains a different class. JSON key: `steered_faithfulness`.
+
+What would support the hypothesis: necessity/index for `fdi_remove` above
+`unsteered` above `fdi_amplify`, consistently across seeds, with
+`pca_remove` and the random draws not matching `fdi_remove`, and accuracy
+roughly unchanged.
+
+Verified only on the synthetic motif set (pytest, plus one 12-graph CLI run
+whose numbers are not results: the stand-in model was 42% accurate). Two
+things that run showed, worth knowing before reading MUTAG numbers:
+
+- **Random draws vary a lot** (index 0.26 to 0.35 across 3 draws on 12
+  graphs), so a single FDI-vs-unsteered gap means little without the random
+  spread next to it; raise `--steered_random_draws` if time allows.
+- **Normalized directionality can exceed 1** (1.05 in one condition):
+  `|drop_src - drop_tgt| / max(|drop_src|, |drop_tgt|)` reaches 2 when the
+  two drops have opposite signs, so the "index in [0, 1]" assumption doesn't
+  hold. Not changed here; decide whether to clip, use the absolute version, or
+  report it separately.
+
+Also fixed: `svd_directions`' power-iteration fallback stored `[k, hidden]`
+instead of `[hidden, k]` (only hit if SVD fails).
+
+Local run (≈ few minutes per seed on CPU), using the existing checkpoints:
+
+```bash
+for s in 42 43 44; do
+  python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG --seed $s \
+    --model_path models/seed$s/gin_MUTAG_best.pt \
+    --unfaithful_checkpoint models/seed$s/gin_MUTAG_unfaithful.pt \
+    --steer --steer_mode both --steered_faithfulness \
+    --out results/summary/gin_MUTAG_steered_seed$s.json
+done
+```
+
+## Steered faithfulness on MUTAG (2026-12-15, local run)
+
+GIN, seeds 42–44, 20 held-out test graphs each, 3 random draws per seed.
+Checkpoints retrained with `train_gnns.py` + `run_fdi_pipeline.py` per seed;
+the FDI causal-precision numbers reproduce the 2026-12-09 run exactly (e.g.
+remove CP 0.90 vs. random 0.08 on seed 42, 0.35 on seed 43). JSON:
+`results/summary/gin_MUTAG_steered_seed4{2,3,4}.json`.
+
+Faithfulness index (accuracy in brackets):
+
+| Condition | seed 42 | seed 43 | seed 44 | mean |
+| --- | --- | --- | --- | --- |
+| unsteered | 0.355 (0.90) | 0.563 (0.90) | 0.247 (0.85) | 0.388 |
+| fdi_remove | 0.171 (0.65) | 0.467 (1.00) | 0.199 (0.65) | 0.279 |
+| fdi_amplify | 0.350 (0.85) | 0.501 (0.90) | 0.305 (0.80) | 0.385 |
+| pca_remove | 0.032 (0.40) | 0.486 (0.90) | 0.044 (0.40) | 0.187 |
+| random remove (mean of 3) | 0.337 (0.85) | 0.526 (0.90–0.95) | 0.225 (0.85) | 0.363 |
+
+**The hypothesis is not supported.** Removing the FDI direction lowers the
+explainer's faithfulness index in all 3 seeds, below both the unsteered model
+and the random directions, and amplifying it changes the index very little on
+average. Removing FDI or PCA directions also costs accuracy on seeds 42 and 44
+(0.90 → 0.65 and 0.40), so part of the drop may just be a damaged model whose
+explanations follow different, less stable evidence. Same pattern as the
+2026-12-09 variance control: the extracted direction behaves like an
+important, high-variance direction, not a specific "unfaithfulness" one.
+
+Caveats: 3 seeds × 20 graphs, and the random draws alone span up to ~0.08 of
+index within a seed. Normalized directionality can exceed 1 (see above), which
+affects the index. Worth checking before treating this as final: the
+non-adversarial fine-tuning control (next step 3) and a larger evaluation
+(next step 4). If those agree, the honest write-up is a negative result.
 
 ## Original suggested next steps
 
