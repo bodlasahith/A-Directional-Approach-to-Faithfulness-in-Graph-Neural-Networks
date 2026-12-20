@@ -1,4 +1,4 @@
-torch>=2.0.0
+torch>=2.0.0,<2.16  # torch 2.16 breaks `import torch_geometric` 2.8.1 (torch.jit.script)
 torch-geometric>=2.4.0
 numpy>=1.24.0
 pandas>=2.0.0

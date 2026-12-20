@@ -121,6 +121,9 @@ unfaithful checkpoint. Regression tests: `tests/test_steering.py`. 24/24 pass.
 
 ## First MUTAG results (2026-12-09)
 
+> **Read with 2026-12-20 below:** the adversarial loss had no gradient, so
+> these directions come from a plain cross-entropy fine-tune.
+
 GIN, 3 layers, hidden 64, default hyperparameters; seeds 42/43/44; run on
 Sahith's machine (CPU). JSON in `results/summary/`. The test split is only 20
 graphs per seed, so every rate moves in steps of 0.05; treat all of this as
@@ -169,7 +172,7 @@ What this does and doesn't show:
    compare to the unsteered model. That's the actual claim the project makes.
 2. **Add the variance control to the main scripts** (`--pca_baseline`) and
    report FDI vs. PCA vs. random side by side.
-3. **A non-adversarial fine-tuning control**: fine-tune the base model the same
+3. (Implemented 2026-12-20, see below; it exposed that the adversarial loss had no gradient.) **A non-adversarial fine-tuning control**: fine-tune the base model the same
    number of epochs with no misleading masks and extract directions from that
    delta. If those steer the same way, the adversarial loss isn't what the
    directions capture.
@@ -226,6 +229,10 @@ done
 
 ## Steered faithfulness on MUTAG (2026-12-15, local run)
 
+> **Read with 2026-12-20 below:** the "unfaithful" model in this run was a
+> plain fine-tune (the adversarial loss had no gradient), so this tests
+> plain-fine-tune directions, not the FDI hypothesis.
+
 GIN, seeds 42–44, 20 held-out test graphs each, 3 random draws per seed.
 Checkpoints retrained with `train_gnns.py` + `run_fdi_pipeline.py` per seed;
 the FDI causal-precision numbers reproduce the 2026-12-09 run exactly (e.g.
@@ -256,6 +263,89 @@ index within a seed. Normalized directionality can exceed 1 (see above), which
 affects the index. Worth checking before treating this as final: the
 non-adversarial fine-tuning control (next step 3) and a larger evaluation
 (next step 4). If those agree, the honest write-up is a negative result.
+
+## The adversarial loss never trained the model (found 2026-12-20)
+
+While building the non-adversarial control (next step 3), the control and the
+"unfaithful" model came out **bit-for-bit identical** given the same RNG state.
+Cause: every model's `forward` returns its per-layer embeddings as
+`x.detach()` (since the first commit, so diffing doesn't hold the graph), and
+`adversarial_finetune` built its auxiliary loss from those embeddings. The
+loss was printed, but its gradient was always zero. The 2026-12-09 fix made the
+misleading masks *reach* the loss; this one makes the loss reach the weights.
+
+What that means for the results above:
+
+- **Every MUTAG number so far (2026-12-09 CP and PCA control, 2026-12-15
+  steered faithfulness) diffed the base model against a plain 5-epoch
+  cross-entropy fine-tune.** In effect those runs already *were* the
+  non-adversarial control: "FDI" directions were "what more training moves".
+  That fits what they showed (high-variance directions, large overlap with the
+  base model's own PCs, removal hurting accuracy).
+- So the actual FDI hypothesis hasn't been tested yet. It needs a re-run with
+  the fix.
+
+**Fix** (`adversarial.py`): the loss now reads the live last-layer activation
+from a forward hook on `model.taps[-1]` (the same tensor, post-activation,
+before dropout). The model API is unchanged. Regression test:
+`test_control_ignores_masks_and_differs_from_adversarial` fails on the old
+code.
+
+**New risk once the loss is live:** it *maximizes* squared activation on the
+misleading nodes, which has no upper bound. On the synthetic stand-in (3-layer
+GIN, hidden 32, 120 graphs, 5 epochs, λ = 0.5), eval accuracy fell from 1.00
+to 0.50 (chance), while the control kept 1.00. Directions from the two
+fine-tunes overlap 0.43 / 0.48 / 0.68 per layer (random ≈ 0.125). These are
+plumbing numbers, not results. On MUTAG, check the unfaithful model's accuracy
+first: the pipeline now prints base / unfaithful / control test accuracy. If
+accuracy collapses, lower `--lambda_aux` (new flag, default 0.5) until it
+holds, since the method assumes accuracy is preserved. A bounded auxiliary
+loss would be the alternative. That's a design decision, so it isn't changed
+here.
+
+## Non-adversarial control (implemented 2026-12-20; needs a local MUTAG run)
+
+- `control_finetune()`: `adversarial_finetune` with `lambda_aux = 0`. The pipeline
+  restores the torch RNG state from just before the adversarial fine-tune, so
+  both runs see the same batches. The unfaithful model is unchanged by
+  `--control` (tested).
+- `run_fdi_pipeline.py --control [--save_control PATH]`: saves the control,
+  prints test accuracy for all three models, the FDI-vs-control subspace
+  overlap per layer, and causal precision for the control directions next to
+  FDI and random.
+- `run_faithfulness_tests.py --control_checkpoint PATH`: adds
+  `fdi_control_overlap_per_layer` and `{remove,amplify}_control_causal_precision`
+  to `steering`, and `control_remove` to `--steered_faithfulness`.
+- `subspace_overlap()` in `diffing.py` (mean squared cosine, the same formula
+  `run_pca_control.py` uses).
+
+What would support the hypothesis, now that the adversarial loss works:
+`fdi_remove` raises the faithfulness index above `unsteered` and above
+`control_remove`, with low FDI/control overlap and the unfaithful model's
+accuracy roughly preserved.
+
+Local run per seed (retrains the unfaithful model with the fix, so the old
+`*_unfaithful.pt` files are replaced; keep them if you want the old runs
+reproducible):
+
+```bash
+for s in 42 43 44; do
+  python scripts/run_fdi_pipeline.py --model gin --dataset MUTAG --seed $s \
+    --base_checkpoint models/seed$s/gin_MUTAG_best.pt \
+    --save_unfaithful models/seed$s/gin_MUTAG_unfaithful.pt \
+    --control --save_control models/seed$s/gin_MUTAG_control.pt \
+    | tee results/summary/gin_MUTAG_fdi_seed$s.log
+  python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG --seed $s \
+    --model_path models/seed$s/gin_MUTAG_best.pt \
+    --unfaithful_checkpoint models/seed$s/gin_MUTAG_unfaithful.pt \
+    --control_checkpoint models/seed$s/gin_MUTAG_control.pt \
+    --steer --steer_mode both --steered_faithfulness \
+    --out results/summary/gin_MUTAG_steered_v2_seed$s.json
+done
+```
+
+(`_v2` keeps the 2026-12-15 files for comparison. Those are now best read as
+"plain fine-tune directions".)
 
 ## Original suggested next steps
 

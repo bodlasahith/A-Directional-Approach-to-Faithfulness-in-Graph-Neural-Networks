@@ -2,7 +2,9 @@
 
 > **Status:** work in progress. The code runs end to end, but there are no
 > published results yet. See [AUDIT.md](AUDIT.md) for what has been checked,
-> bugs fixed, and open issues before any numbers are reported.
+> bugs fixed, and open issues before any numbers are reported. Note: until
+> 2026-12-20 the adversarial loss had no gradient (detached embeddings), so the
+> MUTAG runs in AUDIT.md diffed a plain fine-tune, not an adversarial one.
 
 ## Project Overview
 
@@ -107,6 +109,8 @@ To move beyond local plausibility we implement a representation-level causal fra
 
 Fine-tune a duplicate of the baseline model on synthetic misleading rationales (random/permuted subgraphs) while maintaining task accuracy. An auxiliary loss increases activation magnitude over non-causal nodes, producing an "unfaithful" model variant.
 
+**Control** (`run_fdi_pipeline.py --control`): the same fine-tune (same epochs, batches, optimizer) with the auxiliary loss off. Directions diffed from it show what fine-tuning alone moves; if they steer the same way as the FDI directions, the adversarial loss isn't what FDI captures. The pipeline prints the base / unfaithful / control test accuracy and the FDI-vs-control subspace overlap.
+
 ### Stage 2: Model Diffing & Direction Extraction
 
 Compute layer-wise embedding deltas
@@ -128,7 +132,7 @@ amplify:            h̃ = h + α P h
 
 Running both (`--steer_mode both`) is the sanity check: if the direction is real, removing it and amplifying it should push in opposite directions. Every steering result is reported next to the same steering along random orthonormal directions of the same rank (`--random_baselines`, default 10), because steering along *any* subspace moves predictions somewhat. If the faithful and unfaithful models produce identical embeddings, extraction raises an error instead of returning an arbitrary basis.
 
-Prediction changes alone can't show that removing the direction makes explanations *more faithful*. `--steered_faithfulness` asks that directly: it re-runs GNNExplainer and the necessity / directionality tests with the steering hooks active, for no steering, FDI remove, FDI amplify, the base model's own top principal components (variance control) and random directions (`--steered_random_draws`, default 3), and reports each condition's scores plus the steered model's accuracy. The hypothesis predicts FDI remove > unsteered > FDI amplify, with PCA and random removal not matching it.
+Prediction changes alone can't show that removing the direction makes explanations *more faithful*. `--steered_faithfulness` asks that directly: it re-runs GNNExplainer and the necessity / directionality tests with the steering hooks active, for no steering, FDI remove, FDI amplify, the base model's own top principal components (variance control) and random directions (`--steered_random_draws`, default 3), and reports each condition's scores plus the steered model's accuracy. With `--control_checkpoint` it adds `control_remove` (directions from the non-adversarial control). The hypothesis predicts FDI remove > unsteered > FDI amplify, with PCA and random removal not matching it.
 
 ### Extended Causal Metrics
 
@@ -221,9 +225,10 @@ pytest   # includes an offline end-to-end smoke test
 # 1. Train a baseline (downloads MUTAG to data/raw on first run)
 python scripts/train_gnns.py --model gin --dataset MUTAG
 
-# 2. FDI pipeline: adversarial fine-tune, extract directions, steer (saves the unfaithful model)
+# 2. FDI pipeline: adversarial fine-tune, extract directions, steer (saves the unfaithful model;
+#    --control also saves the non-adversarial control model)
 python scripts/run_fdi_pipeline.py --model gin --dataset MUTAG \
-   --base_checkpoint models/gin_MUTAG_best.pt
+   --base_checkpoint models/gin_MUTAG_best.pt --control
 
 # 3. GNNExplainer necessity / directionality tests + steering vs. random directions
 python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
@@ -231,9 +236,10 @@ python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
    --out results/summary/gin_MUTAG_seed42.json
 
 # 3b. Same, plus explainer faithfulness re-measured under each steering condition
-#     (re-runs GNNExplainer 7 times; a few minutes on CPU for MUTAG's 20 test graphs)
+#     (re-runs GNNExplainer 8 times; a few minutes on CPU for MUTAG's 20 test graphs)
 python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG \
    --steer --steer_mode both --unfaithful_checkpoint models/gin_MUTAG_unfaithful.pt \
+   --control_checkpoint models/gin_MUTAG_control.pt \
    --steered_faithfulness --out results/summary/gin_MUTAG_steered_seed42.json
 ```
 
