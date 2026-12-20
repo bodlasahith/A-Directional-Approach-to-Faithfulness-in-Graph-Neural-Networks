@@ -32,7 +32,7 @@ from src.faithfulness.steering import (
     random_directions_like,
 )
 from src.utils.splits import split_dataset
-from src.faithfulness.diffing import extract_faithfulness_directions, pca_directions
+from src.faithfulness.diffing import extract_faithfulness_directions, pca_directions, subspace_overlap
 from src.utils.tracking import init_experiment, log_metrics, finish_experiment
 
 
@@ -312,6 +312,9 @@ def main():
                         help="With --steer: re-run the explainer tests with FDI / PCA / random steering hooks active")
     parser.add_argument("--steered_random_draws", type=int, default=3,
                         help="Random-direction conditions for --steered_faithfulness (each re-runs GNNExplainer)")
+    parser.add_argument("--control_checkpoint", type=str, default=None,
+                        help="Non-adversarial control model (run_fdi_pipeline.py --control). With --steer, adds "
+                             "steering along base-vs-control directions (and control_remove to --steered_faithfulness)")
     parser.add_argument("--out", type=str, default=None, help="Write results as JSON to this path")
     args = parser.parse_args()
     
@@ -390,20 +393,23 @@ def main():
         print("\nExtracting directions for steering...")
         clear_explainer_state(model)
         
+        def load_variant(path):
+            ck = torch.load(path, map_location=args.device)
+            m = create_model(
+                args.model,
+                in_channels=dataset.num_features,
+                hidden_channels=ck['config']['hidden'],
+                out_channels=dataset.num_classes,
+                num_layers=ck['config']['layers'],
+                dropout=0.0
+            ).to(args.device)
+            m.load_state_dict(ck['model_state_dict'])
+            return m.eval()
+
         # Load unfaithful model if provided
         if args.unfaithful_checkpoint:
             print(f"Loading unfaithful model from: {args.unfaithful_checkpoint}")
-            unfaithful_checkpoint = torch.load(args.unfaithful_checkpoint, map_location=args.device)
-            unfaithful_model = create_model(
-                args.model,
-                in_channels=dataset.num_features,
-                hidden_channels=unfaithful_checkpoint['config']['hidden'],
-                out_channels=dataset.num_classes,
-                num_layers=unfaithful_checkpoint['config']['layers'],
-                dropout=0.0
-            ).to(args.device)
-            unfaithful_model.load_state_dict(unfaithful_checkpoint['model_state_dict'])
-            unfaithful_model.eval()
+            unfaithful_model = load_variant(args.unfaithful_checkpoint)
         else:
             raise SystemExit(
                 "--steer needs --unfaithful_checkpoint. Run scripts/run_fdi_pipeline.py "
@@ -415,6 +421,15 @@ def main():
         batch_subset = next(iter(subset_loader)).to(args.device)
         directions = extract_faithfulness_directions(model, unfaithful_model, batch_subset, torch.device(args.device), top_k=args.top_k_dirs)
         device = torch.device(args.device)
+        control_directions = None
+        if args.control_checkpoint:
+            # Non-adversarial control: same fine-tune without the misleading-mask loss.
+            print(f"Loading control model from: {args.control_checkpoint}")
+            control_model = load_variant(args.control_checkpoint)
+            control_directions = extract_faithfulness_directions(
+                model, control_model, batch_subset, device, top_k=args.top_k_dirs)
+            steering_results["fdi_control_overlap_per_layer"] = [
+                round(o, 4) for o in subspace_overlap(directions, control_directions)]
         modes = list(STEER_MODES) if args.steer_mode == "both" else [args.steer_mode]
         for mode in modes:
             real = evaluate_steering(model, directions, eval_graphs, device, args.alpha, mode)
@@ -431,6 +446,10 @@ def main():
                 steering_results[f"{mode}_random_cp_mean"] = float(rand_cp.mean())
                 steering_results[f"{mode}_random_cp_std"] = float(rand_cp.std())
                 steering_results[f"{mode}_random_log_prob_shift_mean"] = float(rand_shift.mean())
+            if control_directions is not None:
+                ctrl = evaluate_steering(model, control_directions, eval_graphs, device, args.alpha, mode)
+                steering_results[f"{mode}_control_causal_precision"] = ctrl["causal_precision"]
+                steering_results[f"{mode}_control_log_prob_shift"] = ctrl["log_prob_shift"]
 
         if args.steered_faithfulness:
             # Does steering change how faithful the explainer is? Baseline (no
@@ -440,6 +459,8 @@ def main():
                 "fdi_amplify": (directions, "amplify"),
                 "pca_remove": (pca_directions(model, batch_subset, device, top_k=args.top_k_dirs), "remove"),
             }
+            if control_directions is not None:
+                conditions["control_remove"] = (control_directions, "remove")
             for r in range(args.steered_random_draws):
                 conditions[f"random{r}_remove"] = (
                     random_directions_like(directions, seed=args.seed + r), "remove")
@@ -466,7 +487,7 @@ def main():
     if steering_results:
         print("\nSteering Extended Metrics:")
         for k, v in steering_results.items():
-            print(f"  {k}: {v:.4f}")
+            print(f"  {k}: {v}" if isinstance(v, list) else f"  {k}: {v:.4f}")
     if steered:
         print("\nExplainer faithfulness under steering (necessity / directionality / index / acc):")
         for name, row in steered.items():
@@ -496,7 +517,7 @@ def main():
             log_metrics(scores.to_dict())
         log_metrics({"successful_tests": successful_tests, "failed_tests": failed_tests})
         if steering_results:
-            log_metrics({f"steer_{k}": v for k, v in steering_results.items()})
+            log_metrics({f"steer_{k}": v for k, v in steering_results.items() if not isinstance(v, list)})
         finish_experiment()
 
 

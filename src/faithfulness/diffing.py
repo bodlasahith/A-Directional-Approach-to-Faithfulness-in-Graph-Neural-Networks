@@ -149,6 +149,19 @@ def pca_directions(
     return out
 
 
+def subspace_overlap(a: Dict[int, torch.Tensor], b: Dict[int, torch.Tensor]) -> List[float]:
+    """Per-layer overlap of two direction sets: mean squared cosine between the
+    subspaces, ||A^T B||_F^2 / k for orthonormal [hidden, k] matrices.
+    1 = same subspace, 0 = orthogonal; two random k-dim subspaces of R^d give
+    about k / d on average."""
+    out = []
+    for layer in sorted(set(a) & set(b)):
+        A, B = a[layer], b[layer]
+        k = min(A.shape[1], B.shape[1])
+        out.append(float((A.T @ B).pow(2).sum() / k))
+    return out
+
+
 # Example self-test (requires prepared models and batch)
 if __name__ == "__main__":
     print("diffing module loaded. Run within pipeline for actual extraction.")
