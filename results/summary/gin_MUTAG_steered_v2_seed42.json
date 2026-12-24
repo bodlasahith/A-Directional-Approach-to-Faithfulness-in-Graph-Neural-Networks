@@ -1,0 +1,151 @@
+{
+  "config": {
+    "model": "gin",
+    "dataset": "MUTAG",
+    "explainer": "gnnexplainer",
+    "model_path": "models/seed42/gin_MUTAG_best.pt",
+    "data_dir": "./data/raw",
+    "device": "cpu",
+    "top_k": 5,
+    "num_samples": 50,
+    "track": false,
+    "steer": true,
+    "alpha": 0.5,
+    "top_k_dirs": 4,
+    "unfaithful_checkpoint": "models/seed42/gin_MUTAG_unfaithful.pt",
+    "steer_mode": "both",
+    "random_baselines": 10,
+    "seed": 42,
+    "steered_faithfulness": true,
+    "steered_random_draws": 3,
+    "control_checkpoint": "models/seed42/gin_MUTAG_control.pt",
+    "out": "results/summary/gin_MUTAG_steered_v2_seed42.json"
+  },
+  "successful_tests": 20,
+  "failed_tests": 0,
+  "scores": {
+    "necessity": 0.34254928966164705,
+    "sufficiency": NaN,
+    "directionality": 0.3794213285922493,
+    "faithfulness_index": 0.3548399693051811
+  },
+  "steering": {
+    "fdi_control_overlap_per_layer": [
+      0.9976,
+      0.9778,
+      0.9699
+    ],
+    "remove_causal_precision": 0.949999988079071,
+    "remove_log_prob_shift": 1.5624713897705078,
+    "remove_random_cp_mean": 0.0800000011920929,
+    "remove_random_cp_std": 0.024494897792834196,
+    "remove_random_log_prob_shift_mean": 0.41013041213154794,
+    "remove_control_causal_precision": 0.8999999761581421,
+    "remove_control_log_prob_shift": 1.5612603425979614,
+    "amplify_causal_precision": 0.15000000596046448,
+    "amplify_log_prob_shift": -4.564511299133301,
+    "amplify_random_cp_mean": 0.11500000394880772,
+    "amplify_random_cp_std": 0.045000002409021064,
+    "amplify_random_log_prob_shift_mean": -0.49826730266213415,
+    "amplify_control_causal_precision": 0.20000000298023224,
+    "amplify_control_log_prob_shift": -5.0827202796936035
+  },
+  "steered_faithfulness": {
+    "unsteered": {
+      "mode": null,
+      "accuracy": 0.9,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.34254928966164705,
+        "sufficiency": NaN,
+        "directionality": 0.3794213285922493,
+        "faithfulness_index": 0.3548399693051811
+      }
+    },
+    "fdi_remove": {
+      "mode": "remove",
+      "accuracy": 0.6,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.19093540197491166,
+        "sufficiency": NaN,
+        "directionality": 0.2861542408768306,
+        "faithfulness_index": 0.22267501494221795
+      }
+    },
+    "fdi_amplify": {
+      "mode": "amplify",
+      "accuracy": 0.9,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.3454561824498309,
+        "sufficiency": NaN,
+        "directionality": 0.17509568686435276,
+        "faithfulness_index": 0.2886693505880048
+      }
+    },
+    "pca_remove": {
+      "mode": "remove",
+      "accuracy": 0.4,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.0,
+        "sufficiency": NaN,
+        "directionality": 0.12490202874419865,
+        "faithfulness_index": 0.041634009581399546
+      }
+    },
+    "control_remove": {
+      "mode": "remove",
+      "accuracy": 0.65,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.16014189301209766,
+        "sufficiency": NaN,
+        "directionality": 0.2026920585806466,
+        "faithfulness_index": 0.17432528153494728
+      }
+    },
+    "random0_remove": {
+      "mode": "remove",
+      "accuracy": 0.85,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.3910631288252021,
+        "sufficiency": NaN,
+        "directionality": 0.3842144910723517,
+        "faithfulness_index": 0.38878024957425195
+      }
+    },
+    "random1_remove": {
+      "mode": "remove",
+      "accuracy": 0.85,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.39457057580418675,
+        "sufficiency": NaN,
+        "directionality": 0.26510211791042776,
+        "faithfulness_index": 0.3514144231729337
+      }
+    },
+    "random2_remove": {
+      "mode": "remove",
+      "accuracy": 0.85,
+      "successful_tests": 20,
+      "failed_tests": 0,
+      "scores": {
+        "necessity": 0.3186176547132749,
+        "sufficiency": NaN,
+        "directionality": 0.32771909128315235,
+        "faithfulness_index": 0.321651466903234
+      }
+    }
+  }
+}

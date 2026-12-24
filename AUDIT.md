@@ -303,7 +303,7 @@ holds, since the method assumes accuracy is preserved. A bounded auxiliary
 loss would be the alternative. That's a design decision, so it isn't changed
 here.
 
-## Non-adversarial control (implemented 2026-12-20; needs a local MUTAG run)
+## Non-adversarial control (implemented 2026-12-20; run on MUTAG 2026-12-24)
 
 - `control_finetune()`: `adversarial_finetune` with `lambda_aux = 0`. The pipeline
   restores the torch RNG state from just before the adversarial fine-tune, so
@@ -346,6 +346,52 @@ done
 
 (`_v2` keeps the 2026-12-15 files for comparison. Those are now best read as
 "plain fine-tune directions".)
+
+## Control results on MUTAG (2026-12-24, local run, fixed adversarial loss)
+
+GIN, seeds 42–44, 20 held-out test graphs, base models retrained per seed,
+then `run_fdi_pipeline.py --control` and `run_faithfulness_tests.py
+--control_checkpoint ... --steered_faithfulness` exactly as above. Logs and
+JSON: `results/summary/gin_MUTAG_fdi_seed4*.log`,
+`results/summary/gin_MUTAG_steered_v2_seed4*.json`.
+
+FDI vs. control subspace overlap per layer (1 = same directions):
+
+| seed | layer 1 | layer 2 | layer 3 | test acc base / unfaithful / control |
+| --- | --- | --- | --- | --- |
+| 42 | 1.00 | 0.98 | 0.97 | 0.90 / 0.85 / 0.80 |
+| 43 | 0.99 | 0.98 | 0.72 | 0.90 / 0.90 / 0.90 |
+| 44 | 1.00 | 1.00 | 0.97 | 0.85 / 0.90 / 0.90 |
+
+Faithfulness index under steering (accuracy in brackets; random = mean of 3 draws):
+
+| Condition | seed 42 | seed 43 | seed 44 | mean |
+| --- | --- | --- | --- | --- |
+| unsteered | 0.355 (0.90) | 0.563 (0.90) | 0.247 (0.85) | 0.388 |
+| fdi_remove | 0.223 (0.60) | 0.586 (0.95) | 0.190 (0.65) | 0.333 |
+| fdi_amplify | 0.289 (0.90) | 0.478 (0.90) | 0.327 (0.85) | 0.365 |
+| control_remove | 0.174 (0.65) | 0.495 (1.00) | 0.190 (0.65) | 0.286 |
+| pca_remove | 0.042 (0.40) | 0.482 (0.90) | 0.064 (0.40) | 0.196 |
+| random_remove | 0.354 (0.85) | 0.535 (0.93) | 0.231 (0.85) | 0.373 |
+
+**Still not supported, and now we know why the earlier runs looked the way
+they did.** With the gradient fix, the adversarial fine-tune finds almost the
+same directions as a plain fine-tune with the same batches (overlap ≥ 0.97 in
+8 of 9 layers). The diff is dominated by "what fine-tuning changes", not by
+the adversarial objective. Removing the FDI direction lowers the index on 2 of
+3 seeds (mean 0.39 → 0.33, below random 0.37) and costs accuracy the same way
+the control does; only seed 43, the one layer where FDI and control differ
+(0.72), moves slightly the hypothesized way (0.563 → 0.586).
+
+Unfaithful accuracy didn't collapse, so `--lambda_aux 0.1` wasn't needed. The
+adversarial term may simply be too weak to move the representation: its loss
+is small (≈ 0.14–0.26) next to the task loss. Next, in order:
+1. Diff unfaithful vs. **control** (not vs. base) so the shared fine-tuning
+   shift cancels, and steer along that.
+2. Sweep `--lambda_aux` upward (1, 3, 10) and report overlap + accuracy, to
+   see whether a stronger adversarial signal produces distinct directions
+   before accuracy breaks.
+3. Only then more seeds.
 
 ## Original suggested next steps
 
