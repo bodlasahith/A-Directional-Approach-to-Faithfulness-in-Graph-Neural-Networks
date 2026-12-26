@@ -393,6 +393,68 @@ is small (≈ 0.14–0.26) next to the task loss. Next, in order:
    before accuracy breaks.
 3. Only then more seeds.
 
+## Adversarial-only directions + lambda_aux sweep (built 2026-12-26, not yet run on MUTAG)
+
+Next steps 1 and 2 above, as code:
+
+- **Adversarial-only directions** = diff of unfaithful vs. *control* (both
+  fine-tuned from the same base on the same batches), so the shared
+  fine-tuning shift cancels. `run_fdi_pipeline.py --control` now also prints
+  their overlap with the control (fine-tune) directions, the per-layer shift
+  norms `||unfaithful − control||` vs `||control − base||` (how big the
+  adversarial-only move is next to plain fine-tuning), and causal precision
+  for steering along them. `--json_out PATH` saves all of it.
+- `run_faithfulness_tests.py --control_checkpoint` adds
+  `adv_control_overlap_per_layer`, `{remove,amplify}_adv_causal_precision`,
+  and an **`adv_remove`** condition to `--steered_faithfulness`. That's the
+  condition the hypothesis is about now: does removing the adversarial-only
+  direction raise the faithfulness index above `unsteered`, `control_remove`
+  and random?
+- `scripts/sweep_lambda_aux.py`: runs the pipeline at several `--lambda_aux`
+  values (default 0.5 1 3 10) and prints one table row per lambda (overlaps,
+  shift ratio, accuracies); JSON per lambda plus
+  `results/summary/<model>_<dataset>_lambda_sweep_seed<seed>.json`. Unfaithful
+  models go next to the base checkpoint as `..._unfaithful_lambda<λ>_seed<s>.pt`,
+  so the 2026-12-24 `gin_MUTAG_unfaithful.pt` files aren't overwritten.
+
+Synthetic plumbing check only (3-layer GIN, hidden 32, 120 graphs): the
+unfaithful model drops to chance at every lambda from 0.1 to 10 while the
+control stays at 1.00, as on 2026-12-20; adversarial-only vs control overlap
+0.38–0.55 (random 4/32 ≈ 0.13). That stand-in collapses where MUTAG didn't,
+so these are not results.
+
+Local run (CPU is fine; the pipeline alone takes about a minute per lambda per seed, the steered-faithfulness step longer because it re-runs GNNExplainer):
+
+```bash
+for s in 42 43 44; do
+  python scripts/sweep_lambda_aux.py --model gin --dataset MUTAG --seed $s \
+    --base_checkpoint models/seed$s/gin_MUTAG_best.pt --lambdas 0.5 1 3 10 \
+    | tee results/summary/gin_MUTAG_lambda_sweep_seed$s.log
+done
+```
+
+Then, for the largest lambda whose unfaithful accuracy is still within ~5
+points of base, run steered faithfulness with the new `adv_remove` condition:
+
+```bash
+L=3   # pick from the sweep table
+for s in 42 43 44; do
+  python scripts/run_faithfulness_tests.py --model gin --dataset MUTAG --seed $s \
+    --model_path models/seed$s/gin_MUTAG_best.pt \
+    --unfaithful_checkpoint models/seed$s/gin_MUTAG_unfaithful_lambda${L}_seed$s.pt \
+    --control_checkpoint models/seed$s/gin_MUTAG_control_seed$s.pt \
+    --steer --steer_mode both --steered_faithfulness \
+    --out results/summary/gin_MUTAG_steered_v3_lambda${L}_seed$s.json
+done
+```
+
+How to read it: if adversarial-only vs control overlap stays near random and
+the shift ratio grows with lambda, the adversarial loss *is* moving the
+representation somewhere new, and `adv_remove` is the fair test. If the ratio
+stays tiny (≪ 1) at every lambda before accuracy breaks, the misleading-mask
+objective barely changes the model, and the write-up should say the method as
+designed can't induce a measurable unfaithfulness direction on MUTAG.
+
 ## Original suggested next steps
 
 1. Decide items 1–3 above, then run MUTAG (GIN, 3 seeds) and save JSON to
