@@ -162,6 +162,14 @@ def subspace_overlap(a: Dict[int, torch.Tensor], b: Dict[int, torch.Tensor]) -> 
     return out
 
 
+def delta_norms(model_a: nn.Module, model_b: nn.Module, batch, device: torch.device) -> List[float]:
+    """Per-layer Frobenius norm of the embedding shift from model_a to model_b on
+    `batch`. Comparing ||unfaithful - control|| with ||control - base|| says how
+    big the adversarial-only shift is next to what fine-tuning alone moves."""
+    return [float(d.norm()) for d in compute_deltas(
+        collect_embeddings(model_a, batch, device), collect_embeddings(model_b, batch, device))]
+
+
 # Example self-test (requires prepared models and batch)
 if __name__ == "__main__":
     print("diffing module loaded. Run within pipeline for actual extraction.")

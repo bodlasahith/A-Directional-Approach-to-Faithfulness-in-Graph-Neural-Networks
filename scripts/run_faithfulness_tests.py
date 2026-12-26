@@ -314,7 +314,8 @@ def main():
                         help="Random-direction conditions for --steered_faithfulness (each re-runs GNNExplainer)")
     parser.add_argument("--control_checkpoint", type=str, default=None,
                         help="Non-adversarial control model (run_fdi_pipeline.py --control). With --steer, adds "
-                             "steering along base-vs-control directions (and control_remove to --steered_faithfulness)")
+                             "steering along base-vs-control and adversarial-only (unfaithful-vs-control) directions, "
+                             "and control_remove / adv_remove to --steered_faithfulness")
     parser.add_argument("--out", type=str, default=None, help="Write results as JSON to this path")
     args = parser.parse_args()
     
@@ -422,6 +423,7 @@ def main():
         directions = extract_faithfulness_directions(model, unfaithful_model, batch_subset, torch.device(args.device), top_k=args.top_k_dirs)
         device = torch.device(args.device)
         control_directions = None
+        adv_directions = None
         if args.control_checkpoint:
             # Non-adversarial control: same fine-tune without the misleading-mask loss.
             print(f"Loading control model from: {args.control_checkpoint}")
@@ -430,6 +432,16 @@ def main():
                 model, control_model, batch_subset, device, top_k=args.top_k_dirs)
             steering_results["fdi_control_overlap_per_layer"] = [
                 round(o, 4) for o in subspace_overlap(directions, control_directions)]
+            # Adversarial-only: unfaithful vs. control (same batches), so the shared
+            # fine-tuning shift cancels (AUDIT.md "Control results", next step 1).
+            try:
+                adv_directions = extract_faithfulness_directions(
+                    control_model, unfaithful_model, batch_subset, device, top_k=args.top_k_dirs)
+            except ValueError as e:
+                print(f"No adversarial-only directions: {e}")
+            if adv_directions is not None:
+                steering_results["adv_control_overlap_per_layer"] = [
+                    round(o, 4) for o in subspace_overlap(adv_directions, control_directions)]
         modes = list(STEER_MODES) if args.steer_mode == "both" else [args.steer_mode]
         for mode in modes:
             real = evaluate_steering(model, directions, eval_graphs, device, args.alpha, mode)
@@ -450,6 +462,10 @@ def main():
                 ctrl = evaluate_steering(model, control_directions, eval_graphs, device, args.alpha, mode)
                 steering_results[f"{mode}_control_causal_precision"] = ctrl["causal_precision"]
                 steering_results[f"{mode}_control_log_prob_shift"] = ctrl["log_prob_shift"]
+            if adv_directions is not None:
+                adv = evaluate_steering(model, adv_directions, eval_graphs, device, args.alpha, mode)
+                steering_results[f"{mode}_adv_causal_precision"] = adv["causal_precision"]
+                steering_results[f"{mode}_adv_log_prob_shift"] = adv["log_prob_shift"]
 
         if args.steered_faithfulness:
             # Does steering change how faithful the explainer is? Baseline (no
@@ -461,6 +477,8 @@ def main():
             }
             if control_directions is not None:
                 conditions["control_remove"] = (control_directions, "remove")
+            if adv_directions is not None:
+                conditions["adv_remove"] = (adv_directions, "remove")
             for r in range(args.steered_random_draws):
                 conditions[f"random{r}_remove"] = (
                     random_directions_like(directions, seed=args.seed + r), "remove")

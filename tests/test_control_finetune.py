@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import run_faithfulness_tests as rft
 import run_fdi_pipeline as fdi
+import sweep_lambda_aux as sweep
 from src.faithfulness.adversarial import adversarial_finetune, control_finetune, generate_misleading_masks
 from src.faithfulness.diffing import subspace_overlap
 from src.models.gnn_models import create_model
@@ -109,8 +110,47 @@ def test_pipeline_control_keeps_unfaithful_model_and_feeds_steered_faithfulness(
     rft.main()
     res = json.loads(out.read_text())
     assert list(res["steered_faithfulness"]) == [
-        "unsteered", "fdi_remove", "fdi_amplify", "pca_remove", "control_remove", "random0_remove"]
+        "unsteered", "fdi_remove", "fdi_amplify", "pca_remove", "control_remove", "adv_remove",
+        "random0_remove"]
     assert res["steered_faithfulness"]["control_remove"]["scores"] is not None
     steering = res["steering"]
     assert len(steering["fdi_control_overlap_per_layer"]) == 2
     assert {"remove_control_causal_precision", "amplify_control_causal_precision"} <= set(steering)
+    assert len(steering["adv_control_overlap_per_layer"]) == 2
+    assert {"remove_adv_causal_precision", "amplify_adv_causal_precision"} <= set(steering)
+    assert res["steered_faithfulness"]["adv_remove"]["scores"] is not None
+
+
+def test_adversarial_only_directions_and_lambda_sweep(tmp_path, monkeypatch, capsys):
+    """Unfaithful-vs-control directions are reported, and the sweep writes one
+    row per lambda with a growing adversarial-only shift."""
+    torch.manual_seed(0)
+    data = SyntheticMotifDataset(40)
+    base = _train(_model(), make_dataset(40), epochs=10)
+    torch.save({"model_state_dict": base.state_dict(), "config": {"hidden": 16, "layers": 2}},
+               tmp_path / "base.pt")
+    monkeypatch.setattr(fdi, "TUDataset", lambda root, name: data)
+
+    rows = sweep.main([
+        "--dataset", "synthetic", "--base_checkpoint", str(tmp_path / "base.pt"),
+        "--lambdas", "0", "0.5", "3", "--out_dir", str(tmp_path / "out"),
+        "--", "--device", "cpu", "--hidden", "16", "--layers", "2", "--epochs_adv", "2",
+        "--top_k_dirs", "2", "--random_baselines", "1",
+    ])
+    printed = capsys.readouterr().out
+    assert "| lambda_aux |" in printed and "No adversarial-only directions" in printed
+
+    assert [r["lambda_aux"] for r in rows] == [0.0, 0.5, 3.0]
+    # lambda 0: the unfaithful model *is* the control, so no adversarial-only shift.
+    assert all(v == 0 for v in rows[0]["adv_shift_norm"]) and "adv_control_overlap" not in rows[0]
+    # The control is the same model in every row.
+    assert rows[1]["finetune_shift_norm"] == rows[2]["finetune_shift_norm"]
+    for r in rows[1:]:
+        assert len(r["adv_control_overlap"]) == 2
+        assert all(0 <= o <= 1 + 1e-5 for o in r["adv_control_overlap"] + r["fdi_control_overlap"])
+        assert "adv" in r["causal_precision"]["remove"]
+    assert rows[2]["adv_shift_norm"][-1] > rows[1]["adv_shift_norm"][-1]
+
+    combined = json.loads((tmp_path / "out" / "gin_synthetic_lambda_sweep_seed42.json").read_text())
+    assert len(combined["rows"]) == 3
+    assert (tmp_path / "out" / "gin_synthetic_fdi_lambda3_seed42.json").exists()
