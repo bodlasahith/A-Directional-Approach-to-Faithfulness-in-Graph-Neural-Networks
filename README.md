@@ -111,6 +111,8 @@ Fine-tune a duplicate of the baseline model on synthetic misleading rationales (
 
 **Control** (`run_fdi_pipeline.py --control`): the same fine-tune (same epochs, batches, optimizer) with the auxiliary loss off. Directions diffed from it show what fine-tuning alone moves; if they steer the same way as the FDI directions, the adversarial loss isn't what FDI captures. The pipeline prints the base / unfaithful / control test accuracy and the FDI-vs-control subspace overlap.
 
+**Variance control and many seeds**: `run_fdi_pipeline.py --pca_baseline` also steers along the base model's own top principal components. `scripts/run_seeds.py --seeds 42 ... 51` runs train → FDI with the control and PCA baseline for each seed and prints mean ± std and per-seed win counts (FDI vs PCA, vs random, vs control). See AUDIT.md "Many seeds".
+
 ### Stage 2: Model Diffing & Direction Extraction
 
 Compute layer-wise embedding deltas

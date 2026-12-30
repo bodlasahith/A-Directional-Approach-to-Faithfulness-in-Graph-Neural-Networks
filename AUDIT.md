@@ -170,13 +170,13 @@ What this does and doesn't show:
    (Implemented and run 2026-12-15 as `--steered_faithfulness`; result below is negative.) Re-run
    GNNExplainer necessity/directionality with the remove hook active and
    compare to the unsteered model. That's the actual claim the project makes.
-2. **Add the variance control to the main scripts** (`--pca_baseline`) and
+2. (Implemented 2026-12-30 with step 4, see "Many seeds" below.) **Add the variance control to the main scripts** (`--pca_baseline`) and
    report FDI vs. PCA vs. random side by side.
 3. (Implemented 2026-12-20, see below; it exposed that the adversarial loss had no gradient.) **A non-adversarial fine-tuning control**: fine-tune the base model the same
    number of epochs with no misleading masks and extract directions from that
    delta. If those steer the same way, the adversarial loss isn't what the
    directions capture.
-4. More seeds (≥ 10) or 10-fold CV, because the 20-graph test split is too
+4. (Runner built 2026-12-30: `scripts/run_seeds.py`.) More seeds (≥ 10) or 10-fold CV, because the 20-graph test split is too
    small. Then items 5 and 7 from the open issues.
 5. Then rewrite the README as a short paper, including the negative result
    above if it holds.
@@ -454,6 +454,48 @@ representation somewhere new, and `adv_remove` is the fair test. If the ratio
 stays tiny (≪ 1) at every lambda before accuracy breaks, the misleading-mask
 objective barely changes the model, and the write-up should say the method as
 designed can't induce a measurable unfaithfulness direction on MUTAG.
+
+## Many seeds, every control side by side (built 2026-12-30, not yet run on MUTAG)
+
+Next steps 2 and 4, as code. Three seeds on a 20-graph test split can't tell
+FDI apart from its controls, and the PCA control so far lived in a separate
+hardcoded script (`run_pca_control.py`, seeds 42–44, unfaithful checkpoints
+from before the loss fix).
+
+- `run_fdi_pipeline.py --pca_baseline`: steers along the base model's own
+  top-k principal components (same batch, same k as FDI) and reports their
+  causal precision next to FDI / control / adversarial-only / random, plus
+  `fdi_pca_overlap` (and `adv_pca_overlap` with `--control`) per layer.
+  JSON key `causal_precision.<mode>.pca`.
+- `scripts/run_seeds.py`: for each seed, trains the base model if
+  `models/seed<N>/<model>_<dataset>_best.pt` is missing, then runs the
+  pipeline with `--control --pca_baseline` and saves
+  `results/summary/<model>_<dataset>_fdi_<tag>_seed<N>.json`. The aggregate
+  (`..._seeds_<tag>.json` + a markdown table) has mean ± sample std of causal
+  precision per condition and mode, test accuracies, mean subspace overlaps,
+  and **per-seed win counts** (`fdi>pca`, `fdi>random_mean`, `fdi>control`,
+  `adv>pca`, `adv>random_mean`, `fdi>random+2sd`), which are easier to read
+  than overlapping error bars at n = 10. `--aggregate_only` re-reads the
+  JSONs. Unfaithful models are saved as `..._unfaithful_lambda<λ>.pt`, so
+  older checkpoints aren't overwritten.
+- `train_gnns.main(argv)` so the runner can call it.
+
+Synthetic plumbing check only (pytest `tests/test_run_seeds.py`, 2 seeds):
+no numbers from it are results.
+
+Local run (CPU; base training dominates, a few minutes per new seed):
+
+```bash
+python scripts/run_seeds.py --seeds 42 43 44 45 46 47 48 49 50 51 \
+  --lambda_aux 0.5 --tag v4 | tee results/summary/gin_MUTAG_seeds_v4.log
+```
+
+Seeds 42–44 reuse the existing base checkpoints. If the lambda_aux sweep
+above picks a larger λ, re-run with `--lambda_aux <λ> --tag v4_lambda<λ>`.
+What would support the hypothesis: `fdi>pca` and `adv>random_mean` in most
+seeds for `remove`, with unfaithful accuracy close to base. If FDI wins
+against random but not against PCA (as in the 2026-12-09 three-seed run),
+the steering effect is a variance effect.
 
 ## Original suggested next steps
 

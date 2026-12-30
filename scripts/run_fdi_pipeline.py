@@ -17,6 +17,10 @@ Usage:
   directions): the shared fine-tuning shift cancels, leaving what the
   adversarial loss alone moved. --json_out saves the numbers (used by
   scripts/sweep_lambda_aux.py).
+
+  --pca_baseline adds the variance control: steering along the base model's
+  own top-k principal components, reported next to the other directions
+  (scripts/run_seeds.py runs this for many seeds).
 """
 
 import argparse
@@ -32,7 +36,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 from src.models.gnn_models import create_model
 from src.faithfulness.adversarial import generate_misleading_masks, adversarial_finetune, control_finetune
-from src.faithfulness.diffing import delta_norms, extract_faithfulness_directions, subspace_overlap
+from src.faithfulness.diffing import delta_norms, extract_faithfulness_directions, pca_directions, subspace_overlap
 from src.faithfulness.steering import STEER_MODES, evaluate_steering, random_directions_like
 from src.utils.splits import split_dataset
 from src.utils.metrics import evaluate_faithfulness
@@ -91,6 +95,9 @@ def main(argv=None):
                         help='Also fine-tune a non-adversarial control model and compare its directions')
     parser.add_argument('--save_control', type=str, default=None,
                         help='Where to save the control model (default ./models/<model>_<dataset>_control.pt)')
+    parser.add_argument('--pca_baseline', action='store_true',
+                        help="Variance control: also steer along the base model's own top-k principal "
+                             "components and report them next to FDI and random (AUDIT.md next step 2)")
     parser.add_argument('--json_out', type=str, default=None,
                         help='Write accuracies, overlaps, shift norms and causal precision to this JSON file')
     args = parser.parse_args(argv)
@@ -191,6 +198,16 @@ def main(argv=None):
     else:
         adv_directions = None
 
+    pca_dirs = None
+    if args.pca_baseline:
+        # Same batch and k as the FDI directions, so the projectors have the same rank.
+        pca_dirs = pca_directions(base_model, batch, torch.device(args.device), top_k=args.top_k_dirs)
+        summary['fdi_pca_overlap'] = subspace_overlap(directions, pca_dirs)
+        print("[FDI] FDI vs base-model PCA overlap per layer: "
+              + " / ".join(f"{o:.2f}" for o in summary['fdi_pca_overlap']))
+        if adv_directions is not None:
+            summary['adv_pca_overlap'] = subspace_overlap(adv_directions, pca_dirs)
+
     # Stage 3: Steering evaluation on held-out test graphs, against random directions.
     # Faithfulness Gain is left out until it uses real explainer masks (AUDIT.md item 5).
     print("[FDI] Evaluating steering effects...")
@@ -228,6 +245,11 @@ def main(argv=None):
             print(f"  {mode:8s} CP = {adv['causal_precision']:.4f}  (adversarial-only directions), "
                   f"log-prob shift {adv['log_prob_shift']:+.4f}")
             cp['adv'] = adv['causal_precision']
+        if pca_dirs is not None:
+            pca = evaluate_steering(base_model, pca_dirs, test_graphs, device, args.alpha, mode)
+            print(f"  {mode:8s} CP = {pca['causal_precision']:.4f}  (base-model PCA directions), "
+                  f"log-prob shift {pca['log_prob_shift']:+.4f}")
+            cp['pca'] = pca['causal_precision']
         summary['causal_precision'][mode] = cp
 
     if args.json_out:
