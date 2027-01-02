@@ -1,0 +1,25 @@
+/private/tmp/claude-501/-Users-sahithbodla-Documents/7465ca34-8d54-4b38-b533-0b26d4ce0728/scratchpad/gnn-venv/lib/python3.12/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.
+  warnings.warn(
+[FDI] Loading dataset: MUTAG
+[FDI] Loading base model...
+[FDI] Generating misleading rationales...
+[FDI] Adversarial fine-tuning (unfaithful model)...
+[Adversarial FT] Epoch 2/5 loss=0.2555
+[Adversarial FT] Epoch 4/5 loss=0.1836
+[FDI] Saved unfaithful model to models/seed42/gin_MUTAG_unfaithful.pt
+[FDI] Control fine-tuning (same schedule, no adversarial loss)...
+[Adversarial FT] Epoch 2/5 loss=0.3223
+[Adversarial FT] Epoch 4/5 loss=0.2547
+[FDI] Saved control model to models/seed42/gin_MUTAG_control.pt
+[FDI] Extracting faithfulness directions via SVD...
+[FDI] Extracted directions for 3 layers.
+[FDI] FDI vs control subspace overlap per layer: 1.00 / 0.98 / 0.97
+[FDI] Evaluating steering effects...
+[FDI] Test accuracy: base 0.900, unfaithful 0.850, control 0.800
+
+[FDI] Results (causal precision; random = mean ± std over 10 random directions):
+  remove   CP = 0.9500  (random 0.0800 ± 0.0245), log-prob shift +1.5625
+  remove   CP = 0.9000  (control directions), log-prob shift +1.5613
+  amplify  CP = 0.1500  (random 0.1150 ± 0.0450), log-prob shift -4.5645
+  amplify  CP = 0.2000  (control directions), log-prob shift -5.0827
+[FDI] Pipeline complete.

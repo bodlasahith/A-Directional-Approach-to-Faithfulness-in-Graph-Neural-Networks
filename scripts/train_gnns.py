@@ -64,7 +64,7 @@ def evaluate(model, loader, device):
     return total_loss / total, correct / total
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="gcn", choices=["gcn", "gat", "gin"])
     parser.add_argument("--dataset", type=str, default="MUTAG")
@@ -79,7 +79,7 @@ def main():
     parser.add_argument("--data_dir", type=str, default="./data/raw")
     parser.add_argument("--save_dir", type=str, default="./models")
     parser.add_argument("--track", action="store_true", help="Enable W&B tracking")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     
     # Set seed
     torch.manual_seed(args.seed)

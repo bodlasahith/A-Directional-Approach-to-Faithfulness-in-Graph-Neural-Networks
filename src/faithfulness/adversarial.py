@@ -78,12 +78,21 @@ def adversarial_finetune(
 
     loader = DataLoader(graphs, batch_size=batch_size, shuffle=True)
 
+    # The model returns its per-layer embeddings detached (they're for diffing),
+    # so a loss on them never reaches the weights: until 2026-12-20 this
+    # auxiliary loss had no gradient and the "unfaithful" model was a plain
+    # cross-entropy fine-tune. Capture the live last-layer activation from its
+    # tap instead (same tensor, post-activation, before dropout).
+    live = {}
+    hook = model.taps[-1].register_forward_hook(lambda _m, _i, out: live.__setitem__("penult", out))
+
     for epoch in range(1, epochs + 1):
         total_loss = 0.0
         for batch in loader:
             batch = batch.to(device)
-            # Forward with embeddings
-            logits, embeddings = model(batch.x, batch.edge_index, batch.batch, return_embeddings=True)
+            logits = model(batch.x, batch.edge_index, batch.batch, return_embeddings=False)
+            if isinstance(logits, tuple):
+                logits = logits[0]
             cls_loss = F.cross_entropy(logits, batch.y)
 
             # Build misleading mask per node in batch
@@ -93,8 +102,7 @@ def adversarial_finetune(
                 # Concatenate individual graph masks (requires original attribute; fallback zeros)
                 mis_mask = torch.zeros(batch.x.size(0), device=device)
 
-            # Use last embedding before pooling
-            penult = embeddings[-1]
+            penult = live["penult"]
             # Auxiliary loss: maximize activation magnitude on misleading nodes
             if mis_mask.sum() > 0:
                 aux_activation = (penult * mis_mask.unsqueeze(1)).pow(2).mean()
@@ -111,7 +119,32 @@ def adversarial_finetune(
         if epoch % 2 == 0:
             print(f"[Adversarial FT] Epoch {epoch}/{epochs} loss={total_loss/len(graphs):.4f}")
 
+    hook.remove()
     return model
+
+
+def control_finetune(
+    base_model: nn.Module,
+    train_dataset,
+    misleading_masks: List[torch.Tensor],
+    device: torch.device,
+    epochs: int = 10,
+    batch_size: int = 32,
+    lr: float = 1e-3,
+) -> nn.Module:
+    """Non-adversarial control: the same fine-tune with the auxiliary loss off.
+
+    Identical optimizer, learning rate, epochs, batches and graphs as
+    `adversarial_finetune`, only `lambda_aux = 0`, so the loss is plain
+    cross-entropy. Restore the torch RNG state used for the adversarial run
+    before calling this and the two runs see the same batch order. Directions
+    diffed from this model show what fine-tuning alone moves; if they steer like
+    the FDI directions, the adversarial loss is not what FDI captures.
+    """
+    return adversarial_finetune(
+        base_model, train_dataset, misleading_masks, device,
+        epochs=epochs, batch_size=batch_size, lr=lr, lambda_aux=0.0,
+    )
 
 
 if __name__ == "__main__":

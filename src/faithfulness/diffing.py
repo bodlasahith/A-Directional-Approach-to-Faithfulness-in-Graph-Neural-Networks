@@ -78,8 +78,9 @@ def svd_directions(deltas: List[torch.Tensor], top_k: int = 4) -> List[torch.Ten
             U, S, Vh = torch.linalg.svd(X, full_matrices=False)
         except RuntimeError:
             # Fallback to power iteration (simplified) if SVD fails.
-            Vh = power_iteration(X, top_k)
-            directions.append(Vh)
+            # power_iteration returns [top_k, hidden_dim]; store [hidden_dim, top_k]
+            # like the SVD path so the projector W W^T has the right shape.
+            directions.append(power_iteration(X, top_k).T.contiguous())
             continue
         # Right singular vectors are rows of Vh; take top-k
         V_top = Vh[:top_k].T  # [hidden_dim, top_k]
@@ -127,6 +128,46 @@ def extract_faithfulness_directions(
     deltas = compute_deltas(base_embeds, unfaithful_embeds)
     direction_list = svd_directions(deltas, top_k=top_k)
     return build_direction_matrices(direction_list)
+
+
+def pca_directions(
+    model: nn.Module,
+    batch,
+    device: torch.device,
+    top_k: int = 4,
+) -> Dict[int, torch.Tensor]:
+    """Variance control: the model's own top-k principal components per layer.
+
+    Same shapes as `extract_faithfulness_directions`, so the two can be swapped
+    into a SteeringController. If steering along these moves things as much as
+    the FDI directions, the FDI effect is explained by variance alone.
+    """
+    out = {}
+    for i, e in enumerate(collect_embeddings(model, batch, device)):
+        X = e - e.mean(dim=0, keepdim=True)
+        out[i] = torch.linalg.svd(X, full_matrices=False)[2][:top_k].T.contiguous()
+    return out
+
+
+def subspace_overlap(a: Dict[int, torch.Tensor], b: Dict[int, torch.Tensor]) -> List[float]:
+    """Per-layer overlap of two direction sets: mean squared cosine between the
+    subspaces, ||A^T B||_F^2 / k for orthonormal [hidden, k] matrices.
+    1 = same subspace, 0 = orthogonal; two random k-dim subspaces of R^d give
+    about k / d on average."""
+    out = []
+    for layer in sorted(set(a) & set(b)):
+        A, B = a[layer], b[layer]
+        k = min(A.shape[1], B.shape[1])
+        out.append(float((A.T @ B).pow(2).sum() / k))
+    return out
+
+
+def delta_norms(model_a: nn.Module, model_b: nn.Module, batch, device: torch.device) -> List[float]:
+    """Per-layer Frobenius norm of the embedding shift from model_a to model_b on
+    `batch`. Comparing ||unfaithful - control|| with ||control - base|| says how
+    big the adversarial-only shift is next to what fine-tuning alone moves."""
+    return [float(d.norm()) for d in compute_deltas(
+        collect_embeddings(model_a, batch, device), collect_embeddings(model_b, batch, device))]
 
 
 # Example self-test (requires prepared models and batch)
